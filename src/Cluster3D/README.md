@@ -97,6 +97,24 @@ new module developed in parallel rather than a patch — the legacy Kalman
 keeps running as-is until this one is validated at scale and a promotion
 decision is made.
 
+## Hit provenance (diagnostic output)
+
+Every Cluster3D track records which stage put each of its hits on it, so a
+track that runs past its muon's end can be traced to the stage that added the
+foreign hits. Nothing in the reconstruction reads it; it changes no other output.
+
+| Branch | Tree | Meaning |
+|---|---|---|
+| `TrackHitStage[nTracks][200]` | `Reco_Tree_C3D` | 1 forward Kalman walk, 2 single-hit extension past the walk's end, 3 orphan pickup, 4 shadow-track absorption (not in the fit). 0 = not filled (legacy tracks). |
+| `TrackHitOrigin[nTracks][200]` | `Reco_Tree_C3D` | Bits: 1 added by a kept range re-seed pass, 2 belonged to a downstream track merged in by stitching, 4 taken by the refit of a stitched object (in neither piece). |
+| `NReseedPasses[nTracks]`, `NStitches[nTracks]` | `Reco_Tree_C3D` | Re-seed passes the final fit kept; pieces merged into the track. -1 for legacy tracks. |
+| `RecoTrackHitPrimary{ParticleIndex,VertexGlobalId,TrackId,TrueEnergy}[RecoTrackN][200]`, `RecoTrackHitOtherTrueEnergy` | `Truth_Info_C3D` | Each track hit's leading true contributor, as `RecoHitPrimary*` gives it for the slice's hits. |
+
+All per-hit arrays follow `TrackHitPos`'s hit order. The re-seed bit is relative
+to the final fit, so for a stitched track it refers to the merged refit's re-seed.
+The per-hit branches also exist, filled the same way, in the legacy `Reco_Tree` /
+`Truth_Info` (stage and origin 0 there).
+
 ## Validation
 
 - **In conversion.** With `Enabled = true`, the Cluster3D tracks are written to

@@ -330,3 +330,41 @@ bool TMS_TrueParticle::EntersVolume(IsInsideFunctionType isInside) const {
   }
   return out;
 }
+
+TLorentzVector TMS_TrueParticle::GetMomentumAtBoxEntry(const TVector3 &lo, const TVector3 &hi, TLorentzVector *position,
+                                                       double *gapMM, int *firstInsideIndex) const {
+  const auto &P = GetPositionPoints();
+  const auto &M = GetMomentumPoints();
+  auto inside = [&](const TVector3 &v) {
+    return v.X() >= lo.X() && v.X() <= hi.X() && v.Y() >= lo.Y() && v.Y() <= hi.Y() && v.Z() >= lo.Z() && v.Z() <= hi.Z();
+  };
+  const TLorentzVector invalid(TMS_INVALID_TRUTH_VALUE, TMS_INVALID_TRUTH_VALUE, TMS_INVALID_TRUTH_VALUE, TMS_INVALID_TRUTH_VALUE);
+  if (position) *position = invalid;
+  if (gapMM) *gapMM = TMS_INVALID_TRUTH_VALUE;
+  if (firstInsideIndex) *firstInsideIndex = -1;
+  for (size_t i = 0; i < P.size() && i < M.size(); i++) {
+    if (!inside(P[i].Vect())) continue;
+    TVector3 mom = M[i];
+    TLorentzVector pos = P[i];
+    double gap = 0.0;
+    if (i > 0) {
+      // Entry parameter s in [0, 1] along the segment P[i-1] -> P[i] (slab method: latest entry over the three axes)
+      const TVector3 a = P[i - 1].Vect(), b = P[i].Vect(), d = b - a;
+      double s = 0.0;
+      for (int k = 0; k < 3; k++) {
+        if (d[k] == 0.0) continue;
+        const double t1 = (lo[k] - a[k]) / d[k], t2 = (hi[k] - a[k]) / d[k];
+        s = std::max(s, std::min(t1, t2));
+      }
+      s = std::min(std::max(s, 0.0), 1.0);
+      mom = M[i - 1] + s * (M[i] - M[i - 1]);
+      pos = P[i - 1] + s * (P[i] - P[i - 1]);
+      gap = d.Mag();
+    }
+    if (position) *position = pos;
+    if (gapMM) *gapMM = gap;
+    if (firstInsideIndex) *firstInsideIndex = static_cast<int>(i);
+    return TLorentzVector(mom.Px(), mom.Py(), mom.Pz(), GetEnergyFromMomentum(mom));
+  }
+  return invalid;
+}

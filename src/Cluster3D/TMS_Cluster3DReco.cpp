@@ -1,3 +1,5 @@
+#include <unordered_map>
+#include <unordered_set>
 #include "TMS_Cluster3DReco.h"
 
 #include <algorithm>
@@ -11,10 +13,13 @@
 #include "TMS_SpacePointCluster.h"
 #include "TMS_SpacePointTiming.h"
 #include "TMS_StageTimer.h"
+#include "TMS_Readout_Manager.h"
 
 namespace TMS_Cluster3DReco {
 
 std::vector<TMS_KalmanFollower::FitHit> BuildFitHits(const std::vector<TMS_Hit> &hits, double barPitchMM) {
+  // Light transit per mm of bar, as TMS_SpacePointTiming::TransitDelayNs / TMS_DetectorSimulation.
+  const double kTransitNsPerMM = TMS_Readout_Manager::GetInstance().Get_Sim_Optical_WSFLengthMultiplier() / (0.2998 / 1.5) / 1000.0;
   std::vector<TMS_KalmanFollower::FitHit> fitHits(hits.size());
   for (std::size_t i = 0; i < hits.size(); ++i) {
     const TMS_Hit &hit = hits[i];
@@ -26,6 +31,10 @@ std::vector<TMS_KalmanFollower::FitHit> BuildFitHits(const std::vector<TMS_Hit> 
     fitHit.SigmaMM = barPitchMM / std::sqrt(12.0);
     fitHit.Time = hit.GetT();
     fitHit.Usable = !hit.GetPedSup() && (type == TMS_Bar::kXBar || type == TMS_Bar::kYBar);
+    fitHit.BarCenter = hit.GetBar().GetAxisReadoutCenter();
+    fitHit.BarLength = hit.GetBar().GetBarLength();
+    fitHit.IsXBar = type == TMS_Bar::kXBar;
+    fitHit.TransitNsPerMM = kTransitNsPerMM;
   }
   return fitHits;
 }
@@ -145,8 +154,82 @@ std::vector<Track> Run(const std::vector<TMS_SpacePoint> &points,
 
   lap.Lap("c3d/classify");
   // --- Stage 1: track-like clusters. ---
-  for (std::size_t c : trackLike) {
-    for (TMS_IterativeTrackFit::Track &fitted : TMS_IterativeTrackFit::FitCluster(points, clusters[c], follower, split, claimed)) {
+  // Hits a cluster may not take (Config::RefuseOtherTrackHits): the given per-cluster hit sets of every other cluster
+  // (ProtectAll: all other clusters; otherwise only those after it in the fitting order), restricted to hits downstream
+  // of this cluster's last point (minus ProtectUpstreamMarginMM) that none of this cluster's own points uses -- so an
+  // upstream piece of the same muon stays reachable and points the muon shares a hit with stay in the pool.
+  // Protected hits per cluster, each with the z the downstream cut is applied to: in the first pass the largest z of
+  // the cluster's points using the hit (as the protection was first written), in the second pass the hit's own z.
+  struct ProtectedHits { std::unordered_map<int, double> X, Y; };
+  const auto guardedFor = [&](std::size_t ic, const std::vector<ProtectedHits> &protectedHits, bool protectAll) {
+    TMS_IterativeTrackFit::ClaimedHits guarded = claimed;
+    const std::size_t c = trackLike[ic];
+    std::unordered_set<int> ownX, ownY;
+    double zmax = -1e30;
+    for (int idx : clusters[c]) {
+      ownX.insert(points[idx].GetXHitIndex()); ownY.insert(points[idx].GetYHitIndex());
+      zmax = std::max(zmax, static_cast<double>(points[idx].GetZ()));
+    }
+    for (std::size_t jc = protectAll ? 0 : ic + 1; jc < trackLike.size(); ++jc) {
+      if (jc == ic) continue;
+      for (const auto &[hx, z] : protectedHits[jc].X)
+        if (!ownX.count(hx) && z > zmax - config.ProtectUpstreamMarginMM) guarded.X.insert(hx);
+      for (const auto &[hy, z] : protectedHits[jc].Y)
+        if (!ownY.count(hy) && z > zmax - config.ProtectUpstreamMarginMM) guarded.Y.insert(hy);
+    }
+    return guarded;
+  };
+  // One pass over the track-like clusters; returns each cluster's fitted tracks, claiming their hits as it goes.
+  const auto fitTrackLike = [&](const std::vector<ProtectedHits> *protectedHits, bool protectAll) {
+    std::vector<std::vector<TMS_IterativeTrackFit::Track>> perCluster(trackLike.size());
+    for (std::size_t ic = 0; ic < trackLike.size(); ++ic) {
+      const std::size_t c = trackLike[ic];
+      if (protectedHits == nullptr) {
+        perCluster[ic] = TMS_IterativeTrackFit::FitCluster(points, clusters[c], follower, split, claimed);
+      } else {
+        TMS_IterativeTrackFit::ClaimedHits guarded = guardedFor(ic, *protectedHits, protectAll);
+        perCluster[ic] = TMS_IterativeTrackFit::FitCluster(points, clusters[c], follower, split, guarded);
+        for (const TMS_IterativeTrackFit::Track &f : perCluster[ic]) TMS_IterativeTrackFit::ClaimHits(points, f.Fit, claimed);
+      }
+    }
+    return perCluster;
+  };
+  std::vector<std::vector<TMS_IterativeTrackFit::Track>> stage1;
+  if (!config.RefuseOtherTrackHits) {
+    stage1 = fitTrackLike(nullptr, false);
+  } else {
+    // First pass: protect every later track-like cluster with >= ProtectClusterMinPoints points (all its points' hits).
+    std::vector<ProtectedHits> clusterHits(trackLike.size());
+    const auto keepMax = [](std::unordered_map<int, double> &m, int hit, double z) {
+      auto it = m.find(hit);
+      if (it == m.end()) m[hit] = z; else it->second = std::max(it->second, z);
+    };
+    for (std::size_t ic = 0; ic < trackLike.size(); ++ic) {
+      if (clusters[trackLike[ic]].size() < config.ProtectClusterMinPoints) continue;
+      for (int idx : clusters[trackLike[ic]]) {
+        const double z = points[idx].GetZ();
+        if (points[idx].GetXHitIndex() >= 0) keepMax(clusterHits[ic].X, points[idx].GetXHitIndex(), z);
+        if (points[idx].GetYHitIndex() >= 0) keepMax(clusterHits[ic].Y, points[idx].GetYHitIndex(), z);
+      }
+    }
+    stage1 = fitTrackLike(&clusterHits, false);
+    if (config.RefuseSecondPass) {
+      // Second pass: refit from scratch, protecting only the hits that ended up on another cluster's track in the first
+      // pass. The first pass refuses hits of clusters that later do not use them (often the muon's own last plane).
+      std::vector<ProtectedHits> finalHits(trackLike.size());
+      for (std::size_t ic = 0; ic < trackLike.size(); ++ic) {
+        TMS_IterativeTrackFit::ClaimedHits used;
+        for (const TMS_IterativeTrackFit::Track &f : stage1[ic]) TMS_IterativeTrackFit::ClaimHits(points, f.Fit, used);
+        for (int h : used.X) finalHits[ic].X[h] = hits[h].Z;
+        for (int h : used.Y) finalHits[ic].Y[h] = hits[h].Z;
+      }
+      claimed = TMS_IterativeTrackFit::ClaimedHits();
+      stage1 = fitTrackLike(&finalHits, true);
+    }
+  }
+  for (std::size_t ic = 0; ic < trackLike.size(); ++ic) {
+    const std::size_t c = trackLike[ic];
+    for (TMS_IterativeTrackFit::Track &fitted : stage1[ic]) {
       Track track;
       track.HitIndices = UsedHits(fitted.Fit, points);
       track.Fit = std::move(fitted.Fit);
@@ -298,6 +381,16 @@ std::vector<Track> Run(const std::vector<TMS_SpacePoint> &points,
       }
       if (accept) {
         TMS_IterativeTrackFit::ClaimHits(points, fit, claimed);
+        // Provenance bookkeeping (diagnostic only): A's own hits before its
+        // first merge, and every merged piece's hits (B's, and those of any
+        // pieces merged into B earlier).
+        if (A.NStitches == 0) A.PreStitchHits = A.HitIndices;
+        for (const std::vector<int> *piece : {&B.HitIndices, &B.PreStitchHits, &B.StitchedPieceHits})
+          A.StitchedPieceHits.insert(A.StitchedPieceHits.end(), piece->begin(), piece->end());
+        std::sort(A.StitchedPieceHits.begin(), A.StitchedPieceHits.end());
+        A.StitchedPieceHits.erase(std::unique(A.StitchedPieceHits.begin(), A.StitchedPieceHits.end()),
+                                  A.StitchedPieceHits.end());
+        A.NStitches += 1 + B.NStitches;
         A.HitIndices = UsedHits(fit, points);
         A.Fit = std::move(fit);
         tracks.erase(tracks.begin() + bestB);
@@ -369,6 +462,8 @@ std::vector<Track> Run(const std::vector<TMS_SpacePoint> &points,
         }
         if (onA.size() < config.ShadowHitFraction * b.HitIndices.size()) continue;
         // B is A's shadow: A takes B's on-A hits; B goes.
+        for (int h : onA)
+          if (!std::binary_search(a.HitIndices.begin(), a.HitIndices.end(), h)) a.ShadowHits.push_back(h);
         a.HitIndices.insert(a.HitIndices.end(), onA.begin(), onA.end());
         std::sort(a.HitIndices.begin(), a.HitIndices.end());
         a.HitIndices.erase(std::unique(a.HitIndices.begin(), a.HitIndices.end()), a.HitIndices.end());
@@ -383,7 +478,58 @@ std::vector<Track> Run(const std::vector<TMS_SpacePoint> &points,
     tracks.swap(kept);
   }
   lap.Lap("c3d/shadow_absorption");
+  for (Track &track : tracks) FillHitProvenance(track, points);
   return tracks;
+}
+
+void FillHitProvenance(Track &track, const std::vector<TMS_SpacePoint> &points) {
+  const TMS_KalmanFollower::FitResult &fit = track.Fit;
+  // How the final fit holds each hit. A hit both applied and recorded as an
+  // orphan cannot happen (extension and pickup skip applied hits), but the
+  // walk takes precedence if it ever did.
+  std::map<int, int> stage;
+  std::map<int, std::pair<double, double>> resid;
+  for (const TMS_KalmanFollower::FitResult::OrphanHit &orphan : fit.Orphans)
+  {
+    stage[orphan.HitIndex] = orphan.FromUpstream ? kHitStageUpstream : orphan.FromExtension ? kHitStageExtension : kHitStageOrphan;
+    resid[orphan.HitIndex] = {orphan.Residual, orphan.ResidualVar};
+  }
+  for (const TMS_KalmanFollower::FollowedNode &node : fit.Nodes) {
+    if (!node.HasHit) continue;
+    if (!node.Hits.empty()) {
+      for (const auto &update : node.Hits)
+        if (update.Applied) { stage[update.HitIndex] = kHitStageWalk; resid[update.HitIndex] = {update.Residual, update.ResidualVar}; }
+    } else {
+      const TMS_SpacePoint &point = points[node.ChosenSpacePointIndex];
+      if (point.GetXHitIndex() >= 0) stage[point.GetXHitIndex()] = kHitStageWalk;
+      if (point.GetYHitIndex() >= 0) stage[point.GetYHitIndex()] = kHitStageWalk;
+    }
+  }
+  const auto contains = [](const std::vector<int> &sorted, int h) {
+    return std::binary_search(sorted.begin(), sorted.end(), h);
+  };
+  std::vector<int> preReseed = fit.HitsBeforeReseed, preStitch = track.PreStitchHits;
+  std::sort(preReseed.begin(), preReseed.end());
+  std::sort(preStitch.begin(), preStitch.end());
+
+  track.HitStage.assign(track.HitIndices.size(), kHitStageUnknown);
+  track.HitOrigin.assign(track.HitIndices.size(), 0);
+  track.HitResidual.assign(track.HitIndices.size(), 0.f);
+  track.HitResidualVar.assign(track.HitIndices.size(), -1.f);
+  for (std::size_t i = 0; i < track.HitIndices.size(); ++i) {
+    const int h = track.HitIndices[i];
+    const auto found = stage.find(h);
+    const bool inFit = found != stage.end();
+    track.HitStage[i] = inFit ? found->second : kHitStageShadow;
+    { const auto rv = resid.find(h); if (rv != resid.end()) { track.HitResidual[i] = rv->second.first; track.HitResidualVar[i] = rv->second.second; } }
+    if (!inFit) continue;  // shadow hits never went through the fit
+    int origin = 0;
+    if (fit.NReseedPassesKept > 0 && !contains(preReseed, h)) origin |= kHitOriginReseed;
+    if (track.NStitches > 0 && !contains(preStitch, h)) {
+      origin |= contains(track.StitchedPieceHits, h) ? kHitOriginStitchPiece : kHitOriginStitchRefit;
+    }
+    track.HitOrigin[i] = origin;
+  }
 }
 
 }  // namespace TMS_Cluster3DReco

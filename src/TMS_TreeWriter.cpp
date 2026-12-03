@@ -108,6 +108,24 @@ TMS_TreeWriter::TMS_TreeWriter() {
     Truth_Info_C3D->SetTitle("Truth_Info with Cluster3D track truth");
     Truth_Info_C3D->SetDirectory(Output);
     Truth_Info_C3D->SetAutoSave(__TMS_AUTOSAVE__);
+    if (TMS_Manager::GetInstance().Get_RECO_CLUSTER3D_DumpExtensionCandidates() ||
+        TMS_Manager::GetInstance().Get_RECO_CLUSTER3D_DumpUpstreamCandidates()) {
+      ExtCand_Tree = new TTree("C3D_ExtensionCandidates", "Cluster3D single-hit extension candidates per slice");
+      ExtCand_Tree->SetDirectory(Output);
+      ExtCand_Tree->SetAutoSave(__TMS_AUTOSAVE__);
+      ExtCand_Tree->Branch("ExtCandTrack", &ecTrack); ExtCand_Tree->Branch("ExtCandStep", &ecStep);
+      ExtCand_Tree->Branch("ExtCandHitIndex", &ecHitIndex); ExtCand_Tree->Branch("ExtCandMeasuresX", &ecMeasuresX);
+      ExtCand_Tree->Branch("ExtCandPassTime", &ecPassTime); ExtCand_Tree->Branch("ExtCandPassPosition", &ecPassPosition);
+      ExtCand_Tree->Branch("ExtCandTaken", &ecTaken); ExtCand_Tree->Branch("ExtCandAfterStop", &ecAfterStop);
+      ExtCand_Tree->Branch("ExtCandZ", &ecZ); ExtCand_Tree->Branch("ExtCandCoordinate", &ecCoordinate);
+      ExtCand_Tree->Branch("ExtCandTimeRaw", &ecTimeRaw); ExtCand_Tree->Branch("ExtCandTimeCorr", &ecTimeCorr);
+      ExtCand_Tree->Branch("ExtCandExpectedTime", &ecExpectedTime); ExtCand_Tree->Branch("ExtCandPredCoord", &ecPredCoord);
+      ExtCand_Tree->Branch("ExtCandPredVar", &ecPredVar); ExtCand_Tree->Branch("ExtCandPredX", &ecPredX);
+      ExtCand_Tree->Branch("ExtCandPredY", &ecPredY); ExtCand_Tree->Branch("ExtCandPredDXDZ", &ecPredDXDZ);
+      ExtCand_Tree->Branch("ExtCandPredDYDZ", &ecPredDYDZ); ExtCand_Tree->Branch("ExtCandPredP", &ecPredP);
+      ExtCand_Tree->Branch("ExtCandUpdDXDZ", &ecUpdDXDZ); ExtCand_Tree->Branch("ExtCandUpdDYDZ", &ecUpdDYDZ);
+      ExtCand_Tree->Branch("ExtCandUpstream", &ecUpstream); ExtCand_Tree->Branch("ExtCandRangeP", &ecRangeP);
+    }
   }
   FillMetadata();
 }
@@ -393,6 +411,8 @@ void TMS_TreeWriter::MakeBranches() {
   Reco_Tree->Branch("EnergyRange",    RecoTrackEnergyRange,     "EnergyRange[nTracks]/F");
   Reco_Tree->Branch("EnergyDeposit",  RecoTrackEnergyDeposit,   "EnergyDeposit[nTracks]/F");
   Reco_Tree->Branch("Momentum",       RecoTrackMomentum,        "Momentum[nTracks]/F");
+  Reco_Tree->Branch("CurvatureMomentum", RecoTrackCurvatureMomentum, "CurvatureMomentum[nTracks]/F");
+  Reco_Tree->Branch("RangeMomentum",  RecoTrackRangeMomentum,   "RangeMomentum[nTracks]/F");
   Reco_Tree->Branch("Length",         RecoTrackLength,          "Length[nTracks]/F");
   Reco_Tree->Branch("Length_3D",      RecoTrackLength_3D,       "Length_3D[nTracks]/F");
   Reco_Tree->Branch("LengthSource",   RecoTrackLengthSource,    "LengthSource[nTracks]/I");
@@ -409,6 +429,16 @@ void TMS_TreeWriter::MakeBranches() {
 
   Reco_Tree->Branch("TrackHitEnergies", RecoTrackHitEnergies,   "TrackHitEnergies[nTracks][200]/F");
   Reco_Tree->Branch("TrackHitBarType",  RecoTrackHitBarType,    "RecoTrackHitBarType[nTracks][200]/I");
+  // Hit provenance (Cluster3D only; see TMS_Cluster3DReco::HitStageCode / HitOriginBit).
+  // TrackHitStage: 1 walk, 2 single-hit extension, 3 orphan pickup, 4 shadow absorption.
+  // TrackHitOrigin bits: 1 range re-seed, 2 stitched downstream piece, 4 stitch refit.
+  Reco_Tree->Branch("TrackHitStage",    RecoTrackHitStage,      "TrackHitStage[nTracks][200]/I");
+  Reco_Tree->Branch("TrackHitOrigin",   RecoTrackHitOrigin,     "TrackHitOrigin[nTracks][200]/I");
+  // Cluster3D: the fit residual (measured - predicted, mm) and its variance (mm^2) for each track hit; chi2 = r^2/var. Var -1 = n/a.
+  Reco_Tree->Branch("TrackHitResidual",    RecoTrackHitResidual,    "TrackHitResidual[nTracks][200]/F");
+  Reco_Tree->Branch("TrackHitResidualVar", RecoTrackHitResidualVar, "TrackHitResidualVar[nTracks][200]/F");
+  Reco_Tree->Branch("NReseedPasses",    RecoTrackNReseedPasses, "NReseedPasses[nTracks]/I");
+  Reco_Tree->Branch("NStitches",        RecoTrackNStitches,     "NStitches[nTracks]/I");
 
   // Space point branches
   Reco_Tree->Branch("nSpacePoints", &nSpacePoints, "nSpacePoints/I");
@@ -566,6 +596,17 @@ void TMS_TreeWriter::MakeBranches() {
   Truth_Info->Branch("RecoTrackTrueVisibleEnergy", RecoTrackTrueVisibleEnergy,
                      "RecoTrackTrueVisibleEnergy[RecoTrackN]/F");
   Truth_Info->Branch("RecoTrackPrimaryParticleIndex", RecoTrackPrimaryParticleIndex, "RecoTrackPrimaryParticleIndex[RecoTrackN]/I");
+  // Per track hit, in Reco_Tree's TrackHitPos order: the hit's leading true contributor.
+  Truth_Info->Branch("RecoTrackHitPrimaryParticleIndex", RecoTrackHitPrimaryParticleIndex,
+                     "RecoTrackHitPrimaryParticleIndex[RecoTrackN][200]/I");
+  Truth_Info->Branch("RecoTrackHitPrimaryVertexGlobalId", RecoTrackHitPrimaryVertexGlobalId,
+                     "RecoTrackHitPrimaryVertexGlobalId[RecoTrackN][200]/L");
+  Truth_Info->Branch("RecoTrackHitPrimaryTrackId", RecoTrackHitPrimaryTrackId,
+                     "RecoTrackHitPrimaryTrackId[RecoTrackN][200]/I");
+  Truth_Info->Branch("RecoTrackHitPrimaryTrueEnergy", RecoTrackHitPrimaryTrueEnergy,
+                     "RecoTrackHitPrimaryTrueEnergy[RecoTrackN][200]/F");
+  Truth_Info->Branch("RecoTrackHitOtherTrueEnergy", RecoTrackHitOtherTrueEnergy,
+                     "RecoTrackHitOtherTrueEnergy[RecoTrackN][200]/F");
   Truth_Info->Branch("RecoTrackPrimaryParticleTrueVisibleEnergy", RecoTrackPrimaryParticleTrueVisibleEnergy,
                      "RecoTrackPrimaryParticleTrueVisibleEnergy[RecoTrackN]/F");
   Truth_Info->Branch("RecoTrackPrimaryParticleTrueNHits", RecoTrackPrimaryParticleTrueNHits,
@@ -627,6 +668,21 @@ void TMS_TreeWriter::MakeBranches() {
   
   Truth_Info->Branch("RecoTrackPrimaryParticleTruePositionEnteringTMS", RecoTrackPrimaryParticleTruePositionEnteringTMS,
                      "RecoTrackPrimaryParticleTruePositionEnteringTMS[RecoTrackN][4]/F");
+  // True momentum / position where the particle enters the TMS envelope (volTMS), interpolated between the stored
+  // trajectory points either side of the entry; GapMM = distance between those two points (0: born inside).
+  Truth_Info->Branch("RecoTrackPrimaryParticleTrueMomentumTMSFace", RecoTrackPrimaryParticleTrueMomentumTMSFace,
+                     "RecoTrackPrimaryParticleTrueMomentumTMSFace[RecoTrackN][4]/F");
+  Truth_Info->Branch("RecoTrackPrimaryParticleTruePositionTMSFace", RecoTrackPrimaryParticleTruePositionTMSFace,
+                     "RecoTrackPrimaryParticleTruePositionTMSFace[RecoTrackN][4]/F");
+  Truth_Info->Branch("RecoTrackPrimaryParticleTMSFaceGapMM", RecoTrackPrimaryParticleTMSFaceGapMM,
+                     "RecoTrackPrimaryParticleTMSFaceGapMM[RecoTrackN]/F");
+  // As TMSFace, but from the first stored point inside the envelope, adding back the energy lost between the
+  // entry and that point at 1.75 MeV per g/cm2 of material crossed (air ignored); ArealDensity = that material (g/cm2).
+  // Born inside: birth momentum, areal density 0.
+  Truth_Info->Branch("RecoTrackPrimaryParticleTrueMomentumTMSFaceSteel", RecoTrackPrimaryParticleTrueMomentumTMSFaceSteel,
+                     "RecoTrackPrimaryParticleTrueMomentumTMSFaceSteel[RecoTrackN][4]/F");
+  Truth_Info->Branch("RecoTrackPrimaryParticleTMSFaceArealDensity", RecoTrackPrimaryParticleTMSFaceArealDensity,
+                     "RecoTrackPrimaryParticleTMSFaceArealDensity[RecoTrackN]/F");
   Truth_Info->Branch("RecoTrackPrimaryParticleTruePositionLeavingTMS", RecoTrackPrimaryParticleTruePositionLeavingTMS,
                      "RecoTrackPrimaryParticleTruePositionLeavingTMS[RecoTrackN][4]/F");
   Truth_Info->Branch("RecoTrackPrimaryParticleTruePositionLeavingLAr", RecoTrackPrimaryParticleTruePositionLeavingLAr,
@@ -761,6 +817,27 @@ void TMS_TreeWriter::Fill(TMS_Event &event) {
   FillSlice(event, TMS_TrackFinder::GetFinder().GetHoughTracks3D(), Reco_Tree, Truth_Info, true);
   if (Reco_Tree_C3D && Truth_Info_C3D)
     FillSlice(event, event.GetCluster3DTracks(), Reco_Tree_C3D, Truth_Info_C3D, false);
+  if (ExtCand_Tree) FillExtCands(event);
+}
+
+void TMS_TreeWriter::FillExtCands(TMS_Event &event) {
+  for (auto *v : {&ecTrack, &ecStep, &ecHitIndex, &ecMeasuresX, &ecPassTime, &ecPassPosition, &ecTaken, &ecAfterStop, &ecUpstream}) v->clear();
+  for (auto *v : {&ecZ, &ecCoordinate, &ecTimeRaw, &ecTimeCorr, &ecExpectedTime, &ecPredCoord, &ecPredVar, &ecPredX, &ecPredY,
+                  &ecPredDXDZ, &ecPredDYDZ, &ecPredP, &ecUpdDXDZ, &ecUpdDYDZ, &ecRangeP}) v->clear();
+  const std::vector<TMS_Track> &tracks = event.GetCluster3DTracks();
+  for (std::size_t t = 0; t < tracks.size(); ++t) {
+    for (const TMS_Track::ExtCand &c : tracks[t].ExtCands) {
+      ecTrack.push_back(static_cast<int>(t)); ecStep.push_back(c.Step); ecHitIndex.push_back(c.HitIndex);
+      ecMeasuresX.push_back(c.MeasuresX); ecPassTime.push_back(c.PassTime); ecPassPosition.push_back(c.PassPosition);
+      ecTaken.push_back(c.Taken); ecAfterStop.push_back(c.AfterStop);
+      ecZ.push_back(c.Z); ecCoordinate.push_back(c.Coordinate); ecTimeRaw.push_back(c.TimeRaw); ecTimeCorr.push_back(c.TimeCorr);
+      ecExpectedTime.push_back(c.ExpectedTime); ecPredCoord.push_back(c.PredCoord); ecPredVar.push_back(c.PredVar);
+      ecPredX.push_back(c.PredX); ecPredY.push_back(c.PredY); ecPredDXDZ.push_back(c.PredDXDZ); ecPredDYDZ.push_back(c.PredDYDZ);
+      ecPredP.push_back(c.PredP); ecUpdDXDZ.push_back(c.UpdDXDZ); ecUpdDYDZ.push_back(c.UpdDYDZ);
+      ecUpstream.push_back(c.Upstream); ecRangeP.push_back(c.RangeP);
+    }
+  }
+  ExtCand_Tree->Fill();
 }
 
 void TMS_TreeWriter::FillSlice(TMS_Event &event, const std::vector<TMS_Track> &tracks, TTree *reco, TTree *truth,
@@ -1706,6 +1783,8 @@ void TMS_TreeWriter::FillSlice(TMS_Event &event, const std::vector<TMS_Track> &t
     RecoTrackLength_3D[itTrack]     = raw_3d_length;
     RecoTrackEnergyDeposit[itTrack] = RecoTrack->EnergyDeposit;
     RecoTrackMomentum[itTrack]      = RecoTrack->Momentum;
+    RecoTrackCurvatureMomentum[itTrack] = RecoTrack->CurvatureMomentum;
+    RecoTrackRangeMomentum[itTrack] = RecoTrack->RangeMomentum;
     RecoTrackCharge[itTrack]        = RecoTrack->Charge;
     RecoTrackCharge_Kalman[itTrack] = RecoTrack->Charge_Kalman;
     RecoTrackCharge_Kalman_curvature[itTrack] = RecoTrack->Charge_Kalman_curvature;
@@ -1717,7 +1796,9 @@ void TMS_TreeWriter::FillSlice(TMS_Event &event, const std::vector<TMS_Track> &t
     RecoTrackNLayersWalked[itTrack] = RecoTrack->NLayersWalked;
     RecoTrackNGapLayers[itTrack]    = RecoTrack->NGapLayers;
     RecoTrackNOrphanHits[itTrack]   = RecoTrack->NOrphanHits;
-    
+    RecoTrackNReseedPasses[itTrack] = RecoTrack->NReseedPasses;
+    RecoTrackNStitches[itTrack]     = RecoTrack->NStitches;
+
     for (int j = 0; j < 4; j++) {
       RecoTrackStartPos[itTrack][j]  = RecoTrack->Start[j];
       RecoTrackEndPos[itTrack][j]    = RecoTrack->End[j];
@@ -1791,9 +1872,15 @@ void TMS_TreeWriter::FillSlice(TMS_Event &event, const std::vector<TMS_Track> &t
       RecoTrackKalmanPlaneBarViewTrue[itTrack][j][2] = current_bar_true.GetBarTypeNumber();
     }
  
-    for (unsigned int j = 0; j < RecoTrack->Hits.size(); ++j) {
+    // Capped at the array size, as nHits is above (the loop used to run over every hit).
+    for (unsigned int j = 0; j < RecoTrack->Hits.size() && j < __TMS_MAX_LINE_HITS__; ++j) {
       RecoTrackHitEnergies[itTrack][j] = RecoTrack->Hits[j].GetE(); // Add the energy deposit from each hit
       RecoTrackHitBarType[itTrack][j] = RecoTrack->Hits[j].GetBar().GetBarType();
+      // Provenance: 0 where not filled (legacy tracks).
+      RecoTrackHitStage[itTrack][j] = j < RecoTrack->HitStage.size() ? RecoTrack->HitStage[j] : 0;
+      RecoTrackHitOrigin[itTrack][j] = j < RecoTrack->HitOrigin.size() ? RecoTrack->HitOrigin[j] : 0;
+      RecoTrackHitResidual[itTrack][j] = j < RecoTrack->HitResidual.size() ? RecoTrack->HitResidual[j] : 0.f;
+      RecoTrackHitResidualVar[itTrack][j] = j < RecoTrack->HitResidualVar.size() ? RecoTrack->HitResidualVar[j] : -1.f;
 
       // Here we check for bar orientation
       if (RecoTrack->Hits[j].GetBar().GetBarType() != TMS_Bar::kXBar) {
@@ -1828,6 +1915,18 @@ void TMS_TreeWriter::FillSlice(TMS_Event &event, const std::vector<TMS_Track> &t
     int true_primary_particle_index = -999;
     int true_secondary_particle_index = -999;
     auto particle_info = TMS_Utils::GetPrimaryIdsByEnergy(RecoTrack->Hits, event);
+    // Each track hit's leading true contributor, as the slice's RecoHitPrimary* branches give it,
+    // so a hit's provenance (Reco_Tree TrackHitStage/TrackHitOrigin) can be matched to its owner.
+    for (unsigned int j = 0; j < RecoTrack->Hits.size() && j < __TMS_MAX_LINE_HITS__; ++j) {
+      const auto hit_info = TMS_Utils::GetPrimaryIdsByEnergy({RecoTrack->Hits[j]}, event);
+      if (hit_info.energies.empty()) continue;  // no truth (e.g. real data): keep the cleared values
+      RecoTrackHitPrimaryVertexGlobalId[itTrack][j] = hit_info.vertexglobalids[0];
+      RecoTrackHitPrimaryTrackId[itTrack][j] = hit_info.trackids[0];
+      RecoTrackHitPrimaryParticleIndex[itTrack][j] =
+          event.GetTrueParticleIndex(hit_info.vertexglobalids[0], hit_info.trackids[0]);
+      RecoTrackHitPrimaryTrueEnergy[itTrack][j] = hit_info.energies[0];
+      RecoTrackHitOtherTrueEnergy[itTrack][j] = hit_info.total_energy - hit_info.energies[0];
+    }
     total_true_visible_energy = particle_info.total_energy;
     if (particle_info.energies.size() > 0) {
       true_primary_visible_energy = particle_info.energies[0];
@@ -1911,6 +2010,33 @@ void TMS_TreeWriter::FillSlice(TMS_Event &event, const std::vector<TMS_Track> &t
 		setMomentum(RecoTrackPrimaryParticleTrueMomentumEnteringTMSSteelCorrected[itTrack], tp.GetMomentumEnteringTMSSteelCorrected());
 		
 		setPosition(RecoTrackPrimaryParticleTruePositionEnteringTMS[itTrack], tp.GetPositionEnteringTMS());
+        {
+          // volTMS envelope in the GDML (mm): front face z = 11085, x +-4000, y -5702.23..1297.77, back z = 18635
+          static const TVector3 kTMSLo(-4000.0, -5702.23, 11085.0), kTMSHi(4000.0, 1297.77, 18635.0);
+          TLorentzVector facePos; double faceGap = 0; int firstInside = -1;
+          const TLorentzVector faceMom = tp.GetMomentumAtBoxEntry(kTMSLo, kTMSHi, &facePos, &faceGap, &firstInside);
+          setMomentum(RecoTrackPrimaryParticleTrueMomentumTMSFace[itTrack], faceMom);
+          setPosition(RecoTrackPrimaryParticleTruePositionTMSFace[itTrack], facePos);
+          RecoTrackPrimaryParticleTMSFaceGapMM[itTrack] = faceGap;
+          // Steel-corrected entry momentum: no loss in air, 1.75 MeV/(g/cm2) through everything else.
+          TLorentzVector steelMom = faceMom;
+          double areal = 0.0;
+          if (firstInside > 0) {
+            const TVector3 inPos = tp.GetPositionPoints()[firstInside].Vect();
+            const TVector3 inMom = tp.GetMomentumPoints()[firstInside];
+            areal = TMS_Geom::GetInstance().GetArealDensityNoAir(facePos.Vect(), inPos);   // g/cm2
+            const double mass = 105.6583755;
+            const double pIn = inMom.Mag();
+            const double keFace = std::sqrt(pIn * pIn + mass * mass) - mass + 1.75 * areal;
+            const double pFace = std::sqrt(std::pow(keFace + mass, 2) - mass * mass);
+            const TVector3 dir = pIn > 0 ? inMom.Unit() : TVector3(0, 0, 1);
+            steelMom = TLorentzVector(dir * pFace, keFace + mass);
+          } else if (firstInside < 0) {
+            areal = TMS_INVALID_TRUTH_VALUE;
+          }
+          setMomentum(RecoTrackPrimaryParticleTrueMomentumTMSFaceSteel[itTrack], steelMom);
+          RecoTrackPrimaryParticleTMSFaceArealDensity[itTrack] = areal;
+        }
         setMomentum(RecoTrackPrimaryParticleTrueMomentumLeavingTMS[itTrack], tp.GetMomentumLeavingTMS());
         setPosition(RecoTrackPrimaryParticleTruePositionLeavingTMS[itTrack], tp.GetPositionLeavingTMS());
         setMomentum(RecoTrackPrimaryParticleTrueMomentumLeavingLAr[itTrack], tp.GetMomentumLeavingLAr());
@@ -2737,10 +2863,18 @@ void TMS_TreeWriter::Clear() {
       RecoTrackHitPos[i][k][3] = DEFAULT_CLEARING_FLOAT;
       RecoTrackHitEnergies[i][k] = DEFAULT_CLEARING_FLOAT;
       RecoTrackHitBarType[i][k] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackHitStage[i][k] = 0;
+      RecoTrackHitOrigin[i][k] = 0;
+      RecoTrackHitResidual[i][k] = 0.f;
+      RecoTrackHitResidualVar[i][k] = -1.f;
     }
+    RecoTrackNReseedPasses[i] = -1;
+    RecoTrackNStitches[i] = -1;
     RecoTrackEnergyRange[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackEnergyDeposit[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackMomentum[i] = DEFAULT_CLEARING_FLOAT;
+    RecoTrackCurvatureMomentum[i] = DEFAULT_CLEARING_FLOAT;
+    RecoTrackRangeMomentum[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackLength[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackLength_3D[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackLengthSource[i] = kLengthSourceNone;
@@ -2776,6 +2910,13 @@ void TMS_TreeWriter::Clear() {
   for (int i = 0; i < __TMS_MAX_LINES__; ++i) {
     RecoTrackTrueVisibleEnergy[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackPrimaryParticleIndex[i] = DEFAULT_CLEARING_FLOAT;
+    for (int k = 0; k < __TMS_MAX_LINE_HITS__; ++k) {
+      RecoTrackHitPrimaryParticleIndex[i][k] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackHitPrimaryVertexGlobalId[i][k] = static_cast<Long64_t>(DEFAULT_CLEARING_FLOAT);
+      RecoTrackHitPrimaryTrackId[i][k] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackHitPrimaryTrueEnergy[i][k] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackHitOtherTrueEnergy[i][k] = DEFAULT_CLEARING_FLOAT;
+    }
     RecoTrackPrimaryParticleTrueVisibleEnergy[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackPrimaryParticleTrueNHits[i] = DEFAULT_CLEARING_FLOAT;
     RecoTrackSecondaryParticleIndex[i] = DEFAULT_CLEARING_FLOAT;
@@ -2824,6 +2965,11 @@ void TMS_TreeWriter::Clear() {
 	  RecoTrackPrimaryParticleTrueMomentumEnteringTMSSteelCorrected[i][j] = DEFAULT_CLEARING_FLOAT;
 	  
       RecoTrackPrimaryParticleTruePositionEnteringTMS[i][j] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackPrimaryParticleTrueMomentumTMSFace[i][j] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackPrimaryParticleTruePositionTMSFace[i][j] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackPrimaryParticleTMSFaceGapMM[i] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackPrimaryParticleTrueMomentumTMSFaceSteel[i][j] = DEFAULT_CLEARING_FLOAT;
+      RecoTrackPrimaryParticleTMSFaceArealDensity[i] = DEFAULT_CLEARING_FLOAT;
       RecoTrackPrimaryParticleTrueMomentumLeavingTMS[i][j] = DEFAULT_CLEARING_FLOAT;
       RecoTrackPrimaryParticleTruePositionLeavingTMS[i][j] = DEFAULT_CLEARING_FLOAT;
       RecoTrackPrimaryParticleTrueMomentumLeavingLAr[i][j] = DEFAULT_CLEARING_FLOAT;

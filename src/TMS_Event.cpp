@@ -1054,6 +1054,32 @@ void TMS_Event::RunCluster3DReco() {
   config.Follower.XYTimeGateNSigma = manager.Get_RECO_CLUSTER3D_XYTimeGateNSigma();
   config.Follower.OrphanUpstreamMarginMM = manager.Get_RECO_CLUSTER3D_OrphanUpstreamMarginMM();
   config.Follower.OrphanUpstreamMarginMaxFirstZ = manager.Get_RECO_CLUSTER3D_OrphanUpstreamMarginMaxFirstZ();
+  config.Follower.ExtendTimeWindowNs = manager.Get_RECO_CLUSTER3D_ExtendTimeWindowNs();
+  config.Follower.ExtendMaxDistanceMM = manager.Get_RECO_CLUSTER3D_ExtendMaxDistanceMM();
+  config.Follower.ExtendChi2Max = manager.Get_RECO_CLUSTER3D_ExtendChi2Max();
+  config.Follower.CorrectTransitTime = manager.Get_RECO_CLUSTER3D_CorrectTransitTime();
+  config.Follower.ExtendMaxResidualMM = manager.Get_RECO_CLUSTER3D_ExtendMaxResidualMM();
+  config.Follower.DumpExtensionCandidates = manager.Get_RECO_CLUSTER3D_DumpExtensionCandidates();
+  config.Follower.DumpExtensionReachMM = manager.Get_RECO_CLUSTER3D_DumpExtensionReachMM();
+  config.Follower.ExtendUpstream = manager.Get_RECO_CLUSTER3D_ExtendUpstream();
+  config.Follower.TimeGateNSigma = manager.Get_RECO_CLUSTER3D_WalkTimeGateNSigma();
+  config.Follower.MaxGapMM = manager.Get_RECO_CLUSTER3D_WalkMaxGapMM();
+  config.Follower.GapLimitOnAccept = manager.Get_RECO_CLUSTER3D_WalkGapLimitOnAccept();
+  config.Follower.HitSupportGapMM = manager.Get_RECO_CLUSTER3D_WalkHitSupportGapMM();
+  config.Follower.HitSupportMinPlanes = manager.Get_RECO_CLUSTER3D_WalkHitSupportMinPlanes();
+  config.Follower.HitSupportWindowMM = manager.Get_RECO_CLUSTER3D_WalkHitSupportWindowMM();
+  config.Follower.JumpGapMM = manager.Get_RECO_CLUSTER3D_JumpGapMM();
+  config.Follower.JumpMaxDtNs = manager.Get_RECO_CLUSTER3D_JumpMaxDtNs();
+  config.Follower.RefuseClaimedHits = manager.Get_RECO_CLUSTER3D_RefuseOtherTrackHits();
+  config.RefuseOtherTrackHits = manager.Get_RECO_CLUSTER3D_RefuseOtherTrackHits();
+  config.ProtectClusterMinPoints = manager.Get_RECO_CLUSTER3D_ProtectClusterMinPoints();
+  config.RefuseSecondPass = manager.Get_RECO_CLUSTER3D_RefuseSecondPass();
+  config.Follower.DumpUpstreamCandidates = manager.Get_RECO_CLUSTER3D_DumpUpstreamCandidates();
+  config.Follower.DumpUpstreamReachMM = manager.Get_RECO_CLUSTER3D_DumpUpstreamReachMM();
+  config.Follower.UpstreamChi2Max = manager.Get_RECO_CLUSTER3D_UpstreamChi2Max();
+  config.Follower.UpstreamMaxResidualMM = manager.Get_RECO_CLUSTER3D_UpstreamMaxResidualMM();
+  config.Follower.UpstreamTimeWindowNs = manager.Get_RECO_CLUSTER3D_UpstreamTimeWindowNs();
+  config.Follower.UpstreamMaxGapMM = manager.Get_RECO_CLUSTER3D_UpstreamMaxGapMM();
   const bool momentumFromRange = manager.Get_RECO_CLUSTER3D_MomentumFromRange();
   const double containXY = manager.Get_RECO_CLUSTER3D_RangeContainmentMarginXY();
   const double containZ = manager.Get_RECO_CLUSTER3D_RangeContainmentMarginZ();
@@ -1083,6 +1109,22 @@ void TMS_Event::RunCluster3DReco() {
     TMS_Track out;
     for (int h : track.HitIndices) out.Hits.push_back(TMS_Hits[h]);
     out.nHits = static_cast<int>(out.Hits.size());
+    // Hit provenance (diagnostic), parallel to out.Hits since both follow HitIndices.
+    out.HitStage = track.HitStage;
+    out.HitOrigin = track.HitOrigin;
+    out.HitResidual = track.HitResidual;
+    out.HitResidualVar = track.HitResidualVar;
+    for (const TMS_KalmanFollower::ExtensionCandidate &c : fit.ExtensionCandidates) {
+      TMS_Track::ExtCand e;
+      e.Step = c.Step; e.HitIndex = c.HitIndex; e.Z = c.Z; e.Coordinate = c.Coordinate; e.TimeRaw = c.TimeRaw;
+      e.TimeCorr = c.TimeCorr; e.ExpectedTime = c.ExpectedTime; e.PredCoord = c.PredCoord; e.PredVar = c.PredVar;
+      e.PredX = c.PredX; e.PredY = c.PredY; e.PredDXDZ = c.PredDXDZ; e.PredDYDZ = c.PredDYDZ; e.PredP = c.PredP; e.UpdDXDZ = c.UpdDXDZ; e.UpdDYDZ = c.UpdDYDZ;
+      e.MeasuresX = c.MeasuresX; e.PassTime = c.PassTime; e.PassPosition = c.PassPosition; e.Taken = c.Taken; e.AfterStop = c.AfterStop;
+      e.Upstream = c.Upstream; e.RangeP = c.RangeP;
+      out.ExtCands.push_back(e);
+    }
+    out.NReseedPasses = fit.NReseedPassesKept;
+    out.NStitches = track.NStitches;
     double deposit = 0.0;
     for (const TMS_Hit &hit : out.Hits) deposit += hit.GetE();
     out.EnergyDeposit = deposit;
@@ -1196,6 +1238,8 @@ void TMS_Event::RunCluster3DReco() {
       }
       out.Momentum = (momentumFromRange && stopsInside && fit.RangeMomentumMeV > 0.0) ? fit.RangeMomentumMeV
                                                                                      : fit.StartMomentumMeV;
+      out.CurvatureMomentum = fit.StartMomentumMeV;
+      out.RangeMomentum = fit.RangeMomentumMeV;
       // Charge in the legacy tracks' PDG convention: 13 = mu- (physical
       // charge -1), -13 = mu+ -- what the validation suite expects.
       out.Charge = out.Charge_Kalman = out.Charge_Kalman_curvature = fit.StartCharge < 0 ? 13 : -13;

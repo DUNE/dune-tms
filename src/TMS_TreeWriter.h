@@ -47,6 +47,7 @@ class TMS_TreeWriter {
       Truth_Info->Write();
       if (Reco_Tree_C3D) Reco_Tree_C3D->Write();
       if (Truth_Info_C3D) Truth_Info_C3D->Write();
+      if (ExtCand_Tree) ExtCand_Tree->Write();
       Truth_Spill->Write();
       Meta->Write();
       std::cout << "TMS_TreeWriter wrote output to " << Output->GetName() << std::endl;
@@ -77,6 +78,8 @@ class TMS_TreeWriter {
     float RecoTrackEnergyRange[__TMS_MAX_TRACKS__];
     float RecoTrackEnergyDeposit[__TMS_MAX_TRACKS__];
     float RecoTrackMomentum[__TMS_MAX_TRACKS__];
+    float RecoTrackCurvatureMomentum[__TMS_MAX_TRACKS__];
+    float RecoTrackRangeMomentum[__TMS_MAX_TRACKS__];
     float RecoTrackTrueMomentum[__TMS_MAX_TRACKS__];
     float RecoTrackLength[__TMS_MAX_TRACKS__];
     float RecoTrackLength_3D[__TMS_MAX_TRACKS__];
@@ -89,6 +92,14 @@ class TMS_TreeWriter {
     int RecoTrackNLayersWalked[__TMS_MAX_TRACKS__];
     int RecoTrackNGapLayers[__TMS_MAX_TRACKS__];
     int RecoTrackNOrphanHits[__TMS_MAX_TRACKS__];
+    // Hit provenance (TMS_Track::HitStage / HitOrigin / NReseedPasses / NStitches;
+    // Cluster3D only, 0 per hit and -1 per track for legacy tracks).
+    int RecoTrackHitStage[__TMS_MAX_TRACKS__][__TMS_MAX_LINE_HITS__];
+    int RecoTrackHitOrigin[__TMS_MAX_TRACKS__][__TMS_MAX_LINE_HITS__];
+    float RecoTrackHitResidual[__TMS_MAX_TRACKS__][__TMS_MAX_LINE_HITS__];
+    float RecoTrackHitResidualVar[__TMS_MAX_TRACKS__][__TMS_MAX_LINE_HITS__];
+    int RecoTrackNReseedPasses[__TMS_MAX_TRACKS__];
+    int RecoTrackNStitches[__TMS_MAX_TRACKS__];
     int RecoTrackCharge[__TMS_MAX_TRACKS__];
     int RecoTrackCharge_Kalman[__TMS_MAX_TRACKS__];
     int RecoTrackCharge_Kalman_curvature[__TMS_MAX_TRACKS__];
@@ -165,6 +176,13 @@ class TMS_TreeWriter {
     // tracks -- everything else identical to the legacy trees, slice by slice.
     TTree* Reco_Tree_C3D = nullptr;
     TTree* Truth_Info_C3D = nullptr;
+    // Cluster3D single-hit extension candidates ([Recon.Cluster3D] DumpExtensionCandidates); one entry per slice,
+    // aligned with Reco_Tree_C3D; ExtCandTrack indexes the slice's Cluster3D tracks.
+    TTree* ExtCand_Tree = nullptr;
+    std::vector<int> ecTrack, ecStep, ecHitIndex, ecMeasuresX, ecPassTime, ecPassPosition, ecTaken, ecAfterStop, ecUpstream;
+    std::vector<float> ecZ, ecCoordinate, ecTimeRaw, ecTimeCorr, ecExpectedTime, ecPredCoord, ecPredVar, ecPredX, ecPredY,
+        ecPredDXDZ, ecPredDYDZ, ecPredP, ecUpdDXDZ, ecUpdDYDZ, ecRangeP;
+    void FillExtCands(TMS_Event &event);
     // One slice into one pair of trees, with the given tracks.
     void FillSlice(TMS_Event &event, const std::vector<TMS_Track> &tracks, TTree *reco, TTree *truth,
                    bool fillLines);
@@ -525,6 +543,13 @@ class TMS_TreeWriter {
     float RecoTrackTrueVisibleEnergy[__TMS_MAX_LINES__];
     // deprecated, with pileup we can't guarentee a 1-1 relationship
     int RecoTrackPrimaryParticleIndex[__TMS_MAX_LINES__];
+    // Per track hit (same order as Reco_Tree's TrackHitPos): the hit's leading true
+    // contributor by energy, as RecoHitPrimary* gives it for the slice's hits.
+    int RecoTrackHitPrimaryParticleIndex[__TMS_MAX_LINES__][__TMS_MAX_LINE_HITS__];
+    Long64_t RecoTrackHitPrimaryVertexGlobalId[__TMS_MAX_LINES__][__TMS_MAX_LINE_HITS__];
+    int RecoTrackHitPrimaryTrackId[__TMS_MAX_LINES__][__TMS_MAX_LINE_HITS__];
+    float RecoTrackHitPrimaryTrueEnergy[__TMS_MAX_LINES__][__TMS_MAX_LINE_HITS__];
+    float RecoTrackHitOtherTrueEnergy[__TMS_MAX_LINES__][__TMS_MAX_LINE_HITS__];
     float RecoTrackPrimaryParticleTrueVisibleEnergy[__TMS_MAX_LINES__];
     int RecoTrackPrimaryParticleTrueNHits[__TMS_MAX_LINES__];
     // deprecated, with pileup we can't guarentee a 1-1 relationship
@@ -545,6 +570,11 @@ class TMS_TreeWriter {
 	float RecoTrackPrimaryParticleTrueMomentumEnteringTMSSteelCorrected[__TMS_MAX_LINES__][4];
 	
     float RecoTrackPrimaryParticleTruePositionEnteringTMS[__TMS_MAX_LINES__][4];
+    float RecoTrackPrimaryParticleTrueMomentumTMSFace[__TMS_MAX_LINES__][4];
+    float RecoTrackPrimaryParticleTruePositionTMSFace[__TMS_MAX_LINES__][4];
+    float RecoTrackPrimaryParticleTMSFaceGapMM[__TMS_MAX_LINES__];
+    float RecoTrackPrimaryParticleTrueMomentumTMSFaceSteel[__TMS_MAX_LINES__][4];
+    float RecoTrackPrimaryParticleTMSFaceArealDensity[__TMS_MAX_LINES__];
     float RecoTrackPrimaryParticleTrueMomentumLeavingTMS[__TMS_MAX_LINES__][4];
     float RecoTrackPrimaryParticleTruePositionLeavingTMS[__TMS_MAX_LINES__][4];
     float RecoTrackPrimaryParticleTrueMomentumLeavingLAr[__TMS_MAX_LINES__][4];

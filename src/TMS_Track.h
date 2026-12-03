@@ -32,6 +32,10 @@ class TMS_Track {
     double EnergyDeposit;
     double EnergyRange;
     double Momentum;
+    // Cluster3D only (-999 otherwise): the two estimates Momentum is chosen from -- curvature (Kalman start
+    // momentum) and range (material between first and last hit) -- kept so their agreement can be studied.
+    double CurvatureMomentum = -999.0;
+    double RangeMomentum = -999.0;
     double Time;         // TODO: Fill this in a sensible way
     double Chi2;
     double Chi2_minus;
@@ -52,7 +56,26 @@ class TMS_Track {
     int NLayersWalked = -1;
     int NGapLayers = -1;
     int NOrphanHits = -1;
-    
+    // Hit provenance, filled by the Cluster3D reconstruction only (diagnostic):
+    // HitStage / HitOrigin are parallel to Hits (see TMS_Cluster3DReco::HitStageCode
+    // and HitOriginBit; empty for legacy tracks). NReseedPasses: range re-seed passes
+    // kept by the final fit; NStitches: downstream pieces merged in. -1 = not filled.
+    std::vector<int> HitStage;
+    std::vector<int> HitOrigin;
+    std::vector<float> HitResidual;
+    std::vector<float> HitResidualVar;
+    // Cluster3D single-hit extension candidates (DumpExtensionCandidates), for offline gate studies.
+    struct ExtCand {
+      int Step = 0, HitIndex = -1;
+      float Z = 0, Coordinate = 0, TimeRaw = 0, TimeCorr = 0, ExpectedTime = 0, PredCoord = 0, PredVar = 0;
+      float PredX = 0, PredY = 0, PredDXDZ = 0, PredDYDZ = 0, PredP = 0, UpdDXDZ = 0, UpdDYDZ = 0;
+      bool MeasuresX = false, PassTime = false, PassPosition = false, Taken = false, AfterStop = false;
+      bool Upstream = false; float RangeP = 0;
+    };
+    std::vector<ExtCand> ExtCands;
+    int NReseedPasses = -1;
+    int NStitches = -1;
+
 
 
     double GetEnergyDeposit() {return EnergyDeposit;};

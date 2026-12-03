@@ -290,6 +290,38 @@
     # length (+11%), so the constants are wrong, not the tracking; the momentum-derived KE is -1.5%, flat in p.
     # Tracks without a valid momentum fall back to the line. Set false for the old branch contents.
     EnergyRangeFromMomentum = true
+    # Hit times carry the light-transit delay along the bar (up to ~+-15 ns); correct it before comparing a hit's
+    # time with the track's in the extensions below (TMS_KalmanFollower::Config::CorrectTransitTime).
+    CorrectTransitTime = true
+    # Downstream extension past the walk's last hit: one hit per plane, within this time (ns), chi2 and 2D residual
+    # (mm) of the track's prediction. Without the residual cut the extension picks up hits from other particles.
+    ExtendTimeWindowNs = 15.0
+    ExtendChi2Max = 400.0
+    ExtendMaxResidualMM = 108.0
+    # Diagnostic tree of every extension candidate (C3D_ExtensionCandidates); large, off for production.
+    DumpExtensionCandidates = false
+    DumpExtensionReachMM = 1500.0
+    # Upstream extension before the first measurement, same gates as downstream but a tight chi2, over at most
+    # UpstreamMaxGapMM: recovers a muon's first planes when the walk started late.
+    ExtendUpstream = true
+    UpstreamChi2Max = 4.0
+    UpstreamMaxResidualMM = 108.0
+    UpstreamTimeWindowNs = 15.0
+    UpstreamMaxGapMM = 400.0
+    # A step longer than JumpGapMM is refused when its hit is more than JumpMaxDtNs from the last accepted hit (raw
+    # times), in the walk and the downstream extension: stops tracks running on into other interactions' hits.
+    JumpGapMM = 200.0
+    JumpMaxDtNs = 10.0
+    # The downstream extension and orphan pickup skip hits held by other tracks; hits of later track-like clusters
+    # (>= ProtectClusterMinPoints points) count as held. RefuseSecondPass refits stage 1 protecting only hits on
+    # another cluster's first-pass track (the first pass over-protects and stops muons early); doubles stage-1 time.
+    # 100 spills (MiniProdN5p3), these settings vs main of 2026-10-11, same muons, stopping muons entering the TMS
+    # front > 100 mm inside the bar region: width (central 68%) 4.41 -> 4.10%, |r| > 0.2 4.93 -> 2.56%, muons passing
+    # the first-two-planes / 10 cm edge analysis cut 83.9 -> 87.7%. Measured BEFORE CorrectedTimingWindow and
+    # OrphanUpstreamMarginMM were on by default; the combination is not yet validated.
+    RefuseOtherTrackHits = true
+    ProtectClusterMinPoints = 10
+    RefuseSecondPass = true
   [Recon.Calibration]
     EnergyCalibration = 0.08856 # MeV / PE
     

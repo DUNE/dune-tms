@@ -190,6 +190,11 @@ class TMS_TrueParticle {
     // the volume returns its birth momentum, as GetMomentumEntering does.
     TLorentzVector GetMomentumEnteringSteelCorrected(IsInsideFunctionType isInside) const;
 	
+    // Momentum where the particle first enters the box [lo, hi]: the stored trajectory points just before and just
+    // after the entry are interpolated linearly (momentum and position) at the straight-line crossing of the box
+    // surface. A particle born inside returns its first point (gap 0). gapMM: distance between the two points used.
+    TLorentzVector GetMomentumAtBoxEntry(const TVector3 &lo, const TVector3 &hi, TLorentzVector *position = nullptr,
+                                         double *gapMM = nullptr, int *firstInsideIndex = nullptr) const;
     TLorentzVector GetMomentumLeaving(IsInsideFunctionType isInside) const;
     TLorentzVector GetMomentumEnteringTMS() const { return GetMomentumEntering(TMS_Geom::StaticIsInsideTMS); };
     

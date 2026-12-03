@@ -53,6 +53,17 @@ struct Config {
   // Stage 2. Off by default: as first designed (2026-09-25, file 7) it made
   // 20 tracks of which 3 were muons', and found 2 more muons.
   bool UseGraphSearch = false;
+  // RefuseOtherTrackHits: while a track-like cluster is fitted (stage 1), the hits of every track-like cluster
+  // still waiting to be fitted (>= ProtectClusterMinPoints space points) that lie downstream of the current cluster's
+  // last point (minus ProtectUpstreamMarginMM) and are not used by the current cluster's own points count as claimed, so the walk, the
+  // downstream extension and the orphan pickup cannot take another particle's track before it is built. (The
+  // follower's RefuseClaimedHits makes the extension and orphan pickup respect claims at all.) Off = unchanged.
+  bool RefuseOtherTrackHits = false;
+  unsigned int ProtectClusterMinPoints = 10;
+  double ProtectUpstreamMarginMM = 100.0;
+  // With RefuseOtherTrackHits: refit stage 1 a second time, protecting only hits on another cluster's track from the
+  // first pass instead of every point of later clusters.
+  bool RefuseSecondPass = false;
   // Only clusters with at least this many unclaimed points are searched.
   std::size_t MinGraphClusterSize = 8;
   // A graph path must span at least this many point layers to be fitted.
@@ -133,6 +144,44 @@ struct Track {
   std::size_t ClusterSize = 0;
   int Iteration = 0;                   // Stage 1: 0 = first fit, >= 1 = split remainder
   bool ClusterFlagged = false;
+
+  // Hit provenance, diagnostic only (nothing in the reconstruction reads it):
+  // which stage put each hit on the track. Filled at the end of Run(),
+  // parallel to HitIndices. HitStage: how the final track holds the hit
+  // (HitStageCode below). HitOrigin: bit flags for how the hit got into the
+  // object the final fit walked (HitOriginBit below), 0 for neither.
+  std::vector<int> HitStage;
+  std::vector<int> HitOrigin;
+  // Parallel to HitIndices: the hit's residual (measured - predicted, mm) and residual variance (mm^2) when the
+  // fit took it (walk update, extension or orphan pickup); 0 / -1 if not available (shadow hits).
+  std::vector<float> HitResidual;
+  std::vector<float> HitResidualVar;
+  // Bookkeeping for the above. Stitching (Config::StitchSequentialTracks):
+  // how many downstream pieces were merged into this track, the hits this
+  // track had before its first merge, and the hits of every piece merged
+  // into it. Shadow absorption (Config::AbsorbShadowTracks): the hits it
+  // added, which are not in the fit.
+  int NStitches = 0;
+  std::vector<int> PreStitchHits;
+  std::vector<int> StitchedPieceHits;
+  std::vector<int> ShadowHits;
+};
+
+// Values of Track::HitStage.
+enum HitStageCode {
+  kHitStageUnknown = 0,
+  kHitStageWalk = 1,       // a measurement of the forward Kalman walk (a chosen space point's hit)
+  kHitStageExtension = 2,  // the single-hit extension past the walk's end (TMS_KalmanFollower::Config::ExtendOnHits)
+  kHitStageOrphan = 3,     // orphan-hit pickup along the track (TMS_KalmanFollower::Config::PickUpOrphanHits)
+  kHitStageShadow = 4,     // added by shadow-track absorption, not part of the fit
+  kHitStageUpstream = 5,   // the upstream extension before the first measurement (Config::ExtendUpstream)
+};
+
+// Bits of Track::HitOrigin.
+enum HitOriginBit {
+  kHitOriginReseed = 1,       // added by a kept range re-seed pass (not in the fit before it)
+  kHitOriginStitchPiece = 2,  // belonged to a downstream track merged in by stitching
+  kHitOriginStitchRefit = 4,  // in neither stitched track; taken by the refit of the merged object
 };
 
 // The slice's hits as Kalman-follower measurements, indexed like the space
@@ -140,6 +189,11 @@ struct Track {
 // a uniform-bar resolution of barPitchMM / sqrt(12); pedestal-suppressed
 // hits and other bar orientations are marked unusable.
 std::vector<TMS_KalmanFollower::FitHit> BuildFitHits(const std::vector<TMS_Hit> &hits, double barPitchMM);
+
+// Fills track.HitStage / track.HitOrigin from its fit and bookkeeping (Run()
+// calls this on every track it returns). points: the slice's space points,
+// as passed to Run().
+void FillHitProvenance(Track &track, const std::vector<TMS_SpacePoint> &points);
 
 // What Run() saw on the way, for diagnostics.
 struct RunInfo {
