@@ -92,6 +92,33 @@ TMS_Manager::TMS_Manager() {
   // Optional; a config without the key keeps the old straight-line EnergyRange.
   _RECO_CLUSTER3D_EnergyRangeFromMomentum =
       toml::find_or<bool>(data, "Recon", "Cluster3D", "EnergyRangeFromMomentum", false);
+  _RECO_CLUSTER3D_ExtendTimeWindowNs = toml::find_or<double>(data, "Recon", "Cluster3D", "ExtendTimeWindowNs", 20.0);
+  _RECO_CLUSTER3D_ExtendMaxDistanceMM = toml::find_or<double>(data, "Recon", "Cluster3D", "ExtendMaxDistanceMM", 0.0);
+  _RECO_CLUSTER3D_ExtendChi2Max = toml::find_or<double>(data, "Recon", "Cluster3D", "ExtendChi2Max", 25.0);
+  _RECO_CLUSTER3D_CorrectTransitTime = toml::find_or<bool>(data, "Recon", "Cluster3D", "CorrectTransitTime", false);
+  _RECO_CLUSTER3D_ExtendMaxResidualMM = toml::find_or<double>(data, "Recon", "Cluster3D", "ExtendMaxResidualMM", 0.0);
+  _RECO_CLUSTER3D_DumpExtensionCandidates = toml::find_or<bool>(data, "Recon", "Cluster3D", "DumpExtensionCandidates", false);
+  _RECO_CLUSTER3D_DumpExtensionReachMM = toml::find_or<double>(data, "Recon", "Cluster3D", "DumpExtensionReachMM", 1500.0);
+  _RECO_CLUSTER3D_ExtendUpstream = toml::find_or<bool>(data, "Recon", "Cluster3D", "ExtendUpstream", false);
+  // Forward-walk time gate (TMS_KalmanFollower::Config::TimeGateNSigma; 0 = time only ranks) and gap limit
+  // (Config::MaxGapMM). Defaults = the library defaults.
+  _RECO_CLUSTER3D_WalkTimeGateNSigma = toml::find_or<double>(data, "Recon", "Cluster3D", "WalkTimeGateNSigma", 0.0);
+  _RECO_CLUSTER3D_WalkMaxGapMM = toml::find_or<double>(data, "Recon", "Cluster3D", "WalkMaxGapMM", 1000.0);
+  _RECO_CLUSTER3D_WalkGapLimitOnAccept = toml::find_or<bool>(data, "Recon", "Cluster3D", "WalkGapLimitOnAccept", false);
+  _RECO_CLUSTER3D_WalkHitSupportGapMM = toml::find_or<double>(data, "Recon", "Cluster3D", "WalkHitSupportGapMM", 0.0);
+  _RECO_CLUSTER3D_WalkHitSupportMinPlanes = toml::find_or<int>(data, "Recon", "Cluster3D", "WalkHitSupportMinPlanes", 2);
+  _RECO_CLUSTER3D_WalkHitSupportWindowMM = toml::find_or<double>(data, "Recon", "Cluster3D", "WalkHitSupportWindowMM", 108.0);
+  _RECO_CLUSTER3D_JumpGapMM = toml::find_or<double>(data, "Recon", "Cluster3D", "JumpGapMM", 0.0);
+  _RECO_CLUSTER3D_JumpMaxDtNs = toml::find_or<double>(data, "Recon", "Cluster3D", "JumpMaxDtNs", 10.0);
+  _RECO_CLUSTER3D_RefuseOtherTrackHits = toml::find_or<bool>(data, "Recon", "Cluster3D", "RefuseOtherTrackHits", false);
+  _RECO_CLUSTER3D_ProtectClusterMinPoints = toml::find_or<int>(data, "Recon", "Cluster3D", "ProtectClusterMinPoints", 10);
+  _RECO_CLUSTER3D_RefuseSecondPass = toml::find_or<bool>(data, "Recon", "Cluster3D", "RefuseSecondPass", false);
+  _RECO_CLUSTER3D_DumpUpstreamCandidates = toml::find_or<bool>(data, "Recon", "Cluster3D", "DumpUpstreamCandidates", false);
+  _RECO_CLUSTER3D_DumpUpstreamReachMM = toml::find_or<double>(data, "Recon", "Cluster3D", "DumpUpstreamReachMM", 1500.0);
+  _RECO_CLUSTER3D_UpstreamChi2Max = toml::find_or<double>(data, "Recon", "Cluster3D", "UpstreamChi2Max", 25.0);
+  _RECO_CLUSTER3D_UpstreamMaxResidualMM = toml::find_or<double>(data, "Recon", "Cluster3D", "UpstreamMaxResidualMM", 0.0);
+  _RECO_CLUSTER3D_UpstreamTimeWindowNs = toml::find_or<double>(data, "Recon", "Cluster3D", "UpstreamTimeWindowNs", 20.0);
+  _RECO_CLUSTER3D_UpstreamMaxGapMM = toml::find_or<double>(data, "Recon", "Cluster3D", "UpstreamMaxGapMM", 400.0);
 
   _RECO_TRACKSMOOTHING_UseTrackSmoothing = toml::find<bool>(data, "Recon", "TrackSmoothing", "UseTrackSmoothing");
   _RECO_TRACKSMOOTHING_TrackSmoothingStrategy = toml::find<std::string>(data, "Recon", "TrackSmoothing", "TrackSmoothingStrategy");

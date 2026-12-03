@@ -598,6 +598,19 @@ bool PointHits(const TMS_SpacePoint &point, const std::vector<FitHit> &hits, int
   return xBarIndex >= 0 && xBarIndex < n && yBarIndex >= 0 && yBarIndex < n;
 }
 
+// A space point's time: the average of its two hit times, each corrected for light transit along its bar at the
+// point's (x, y) when correct = true and the hits are known; else the point's stored (raw average) time.
+double PointTime(const TMS_SpacePoint &point, const std::vector<FitHit> *hits, bool correct) {
+  if (correct && hits != nullptr) {
+    int xi = -1, yi = -1;
+    if (PointHits(point, *hits, xi, yi)) {
+      const FitHit &hx = (*hits)[xi], &hy = (*hits)[yi];
+      return 0.5 * ((hx.Time - TransitDelayAt(hx, point.GetX(), point.GetY())) + (hy.Time - TransitDelayAt(hy, point.GetX(), point.GetY())));
+    }
+  }
+  return point.GetTime();
+}
+
 struct GateResult {
   bool Accepted = false;
   std::size_t ChosenIndex = 0;
@@ -614,6 +627,8 @@ struct GateResult {
 // its variance, plus where along the track this layer sits (path length).
 struct TimeContext {
   bool Use = false;
+  const std::vector<FitHit> *Hits = nullptr;  // for Config::CorrectTransitTime
+  bool CorrectTransit = false;
   double T0 = 0.0;           // ns, mean of (t - s/c) over accepted points
   double ResidualVar = 0.0;  // ns^2, sigma_t^2 + var(T0)
   double PathLengthMM = 0.0; // s at this layer
@@ -672,7 +687,7 @@ GateResult ResolveLayer(const StepState &predicted, const std::vector<std::size_
     double score = chi2;
     bool passes = chi2 <= chiSquareGateMax;
     if (time.Use) {
-      const double r = (candidate.GetTime() - time.PathLengthMM / kSpeedOfLightMMPerNs) - time.T0;
+      const double r = (PointTime(candidate, time.Hits, time.CorrectTransit) - time.PathLengthMM / kSpeedOfLightMMPerNs) - time.T0;
       const double timeChi2 = r * r / time.ResidualVar;
       result.CandidateTimeChi2.push_back(timeChi2);
       score += timeChi2;
@@ -1063,11 +1078,12 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
   // path length from the seed point (see Config::UseTimeInSelection).
   // Tracked even when time is off, so FitResult::TrackT0Ns is always filled.
   double pathLengthMM = 0.0;
-  double t0Sum = firstPoint.GetTime();
+  double t0Sum = PointTime(firstPoint, hits, fConfig.CorrectTransitTime);
   int t0Count = 1;
 
   // z of the last accepted point, for the MaxGapMM limit.
   double lastAcceptedZ = firstPoint.GetZ();
+  double lastAcceptedTime = firstPoint.GetTime();  // raw, for Config::JumpGapMM
   result.Converged = true;
   result.Stop = FitResult::StopReason::ReachedRangeEnd;  // overridden below if the walk breaks early
 
@@ -1075,6 +1091,12 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
     const std::vector<std::size_t> &candidates = zLayers[layerIdx];
     if (candidates.empty()) continue;  // TMS_LayerGrouping never emits an empty layer; defensive only
     const double targetZ = allSpacePoints[candidates.front()].GetZ();
+    // Config::GapLimitOnAccept: past the gap limit, stop before gating this layer.
+    if (fConfig.GapLimitOnAccept && targetZ - lastAcceptedZ > fConfig.MaxGapMM) {
+      result.Converged = false;
+      result.Stop = FitResult::StopReason::GapLimitExceeded;
+      break;
+    }
     // Path length to this layer along the current direction estimate.
     pathLengthMM += std::abs(targetZ - current.z) *
                     std::sqrt(1.0 + current.dxdz * current.dxdz + current.dydz * current.dydz);
@@ -1098,6 +1120,8 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
     time.ResidualVar = fConfig.TimeSigmaNs * fConfig.TimeSigmaNs * (1.0 + 1.0 / t0Count);
     time.PathLengthMM = pathLengthMM;
     time.GateNSigma = fConfig.TimeGateNSigma;
+    time.Hits = hits;
+    time.CorrectTransit = fConfig.CorrectTransitTime;
     if (fConfig.UseXYTimeInSelection && fXYTimeDifference) {
       time.XYTimeDifference = &fXYTimeDifference;
       time.XYTimeVar = fConfig.XYTimeSigmaNs * fConfig.XYTimeSigmaNs;
@@ -1114,6 +1138,42 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
     node.CandidateChi2 = gate.CandidateChi2;
     node.CandidateTimeChi2 = gate.CandidateTimeChi2;
     node.CandidateXYTimeChi2 = gate.CandidateXYTimeChi2;
+
+    // Config::JumpGapMM: a long step is taken only if it is in time with the last accepted point.
+    if (gate.Accepted && fConfig.JumpGapMM > 0.0 && targetZ - lastAcceptedZ > fConfig.JumpGapMM &&
+        std::abs(allSpacePoints[gate.ChosenIndex].GetTime() - lastAcceptedTime) > fConfig.JumpMaxDtNs) {
+      result.Converged = false;
+      result.Stop = FitResult::StopReason::GapLimitExceeded;
+      break;
+    }
+    // Config::HitSupportGapMM: a long gap is crossed only with single-hit support along it.
+    if (gate.Accepted && fConfig.HitSupportGapMM > 0.0 && hits != nullptr && targetZ - lastAcceptedZ > fConfig.HitSupportGapMM) {
+      const FollowedNode *lastNode = nullptr;
+      for (const FollowedNode &n : result.Nodes)
+        if (n.HasHit) lastNode = &n;
+      if (lastNode != nullptr) {
+        const TMS_SpacePoint &cand = allSpacePoints[gate.ChosenIndex];
+        const double z0 = lastNode->FilteredZ != 0.0 ? lastNode->FilteredZ : lastNode->Z;
+        const double x0 = lastNode->FilteredX, y0 = lastNode->FilteredY;
+        const double z1 = cand.GetZ(), x1 = cand.GetX(), y1 = cand.GetY();
+        std::set<long long> supported;
+        if (z1 - z0 > 1.0) {
+          for (int index = 0; index < static_cast<int>(hits->size()); ++index) {
+            const FitHit &hit = (*hits)[index];
+            if (!hit.Usable || hit.Z <= z0 + 1.0 || hit.Z >= z1 - 1.0) continue;
+            if ((fClaimedX != nullptr && fClaimedX->count(index) > 0) || (fClaimedY != nullptr && fClaimedY->count(index) > 0)) continue;
+            const double s = (hit.Z - z0) / (z1 - z0);
+            const double predicted = hit.MeasuresX ? x0 + s * (x1 - x0) : y0 + s * (y1 - y0);
+            if (std::abs(hit.Coordinate - predicted) <= fConfig.HitSupportWindowMM) supported.insert(std::llround(hit.Z));
+          }
+        }
+        if (static_cast<int>(supported.size()) < fConfig.HitSupportMinPlanes) {
+          result.Converged = false;
+          result.Stop = FitResult::StopReason::GapLimitExceeded;
+          break;
+        }
+      }
+    }
 
     bool stopInsideLayer = false;
     if (gate.Accepted) {
@@ -1141,9 +1201,10 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
         result.TotalChi2 += node.Chi2AtChosen;
         result.NDoF += 2;
       }
-      t0Sum += chosen.GetTime() - pathLengthMM / kSpeedOfLightMMPerNs;
+      t0Sum += PointTime(chosen, hits, fConfig.CorrectTransitTime) - pathLengthMM / kSpeedOfLightMMPerNs;
       ++t0Count;
       lastAcceptedZ = targetZ;
+      lastAcceptedTime = chosen.GetTime();
       if (candidates.size() > 1) ++result.NAmbiguousLayersResolved;
     } else {
       current = predicted;  // no update -- the inflated predicted covariance simply carries forward
@@ -1190,6 +1251,8 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
       std::map<std::pair<long long, bool>, std::vector<int>> planes;
       for (int index = 0; index < static_cast<int>(hits->size()); ++index) {
         const FitHit &hit = (*hits)[index];
+        if (fConfig.RefuseClaimedHits && ((fClaimedX != nullptr && fClaimedX->count(index) > 0) ||
+                                          (fClaimedY != nullptr && fClaimedY->count(index) > 0))) continue;  // Config::RefuseClaimedHits
         if (hit.Usable && !appliedHits.count(index) && hit.Z > lastHitZ + 1.0)
           planes[{std::llround(hit.Z), hit.MeasuresX}].push_back(index);
       }
@@ -1202,6 +1265,9 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
       const double trackT0 = t0Sum / t0Count;
       const double seedZ = firstPoint.GetZ();
       double lastTakenZ = lastHitZ;
+      double lastTakenTime = 0.0;  // raw time of the walk's hits at lastTakenZ, for Config::JumpGapMM
+      { int n_ = 0; for (int index : appliedHits) if (std::abs((*hits)[index].Z - lastHitZ) < 1.0) { lastTakenTime += (*hits)[index].Time; ++n_; }
+        if (n_ > 0) lastTakenTime /= n_; }
       // C3D_EXTEND_DEBUG=1: print each extension's start state and, for the first
       // 300 mm past the last hit, every hit's prediction, sigma and chi2.
       static const bool extendDebug = std::getenv("C3D_EXTEND_DEBUG") != nullptr;
@@ -1210,32 +1276,50 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
                   << " dydz=" << state.dydz << " p=" << (std::abs(state.qp) > 0 ? 1.0 / std::abs(state.qp) : 0.0)
                   << " planes=" << ordered.size() << "\n";
       StepState extensionEnd;
+      // The extension walks the planes past the last applied hit. With Config::DumpExtensionCandidates it records
+      // every hit it looks at, and after it stops (gap, distance cap, slope guard) keeps recording -- prediction
+      // carried on, no decisions -- up to DumpExtensionReachMM past the last hit, so looser gates can be replayed.
+      const bool dump = fConfig.DumpExtensionCandidates;
+      bool stopped = false;
+      int step = -1;
       for (const auto &plane : ordered) {
-        if (plane.first - lastTakenZ > fConfig.ExtendMaxGapMM) break;
+        ++step;
+        if (!stopped) {
+          if (plane.first - lastTakenZ > fConfig.ExtendMaxGapMM) stopped = true;
+          else if (fConfig.ExtendMaxDistanceMM > 0.0 && plane.first - lastHitZ > fConfig.ExtendMaxDistanceMM) stopped = true;
+        }
+        if (stopped && (!dump || plane.first - lastHitZ > fConfig.DumpExtensionReachMM)) break;
         const StepState predicted = Predict(state, plane.first, fField, fConfig.MaxSubstepLengthMM, false);
         if (predicted.Diverged) break;
         // Passing hits at this plane, best first.
         std::vector<std::pair<double, FitResult::OrphanHit>> passing;
+        const std::size_t firstRecord = result.ExtensionCandidates.size();
         for (int index : plane.second) {
           const FitHit &hit = (*hits)[index];
-          if (fConfig.ExtendTimeWindowNs > 0.0) {
-            const double pathMM = (hit.Z - seedZ) *
-                std::sqrt(1.0 + predicted.dxdz * predicted.dxdz + predicted.dydz * predicted.dydz);
-            if (std::abs(hit.Time - (trackT0 + pathMM / kSpeedOfLightMMPerNs)) > fConfig.ExtendTimeWindowNs) {
-              if (extendDebug && plane.first - lastHitZ < 300.0)
-                std::cout << "EXT   z=" << plane.first << " coord=" << hit.Coordinate << " TIME REJECT dt="
-                          << hit.Time - (trackT0 + pathMM / kSpeedOfLightMMPerNs) << "\n";
-              continue;
-            }
-          }
+          const double pathMM = (hit.Z - seedZ) *
+              std::sqrt(1.0 + predicted.dxdz * predicted.dxdz + predicted.dydz * predicted.dydz);
+          const double expected = trackT0 + pathMM / kSpeedOfLightMMPerNs;
+          const double tCorr = hit.Time - TransitDelayAt(hit, predicted.x, predicted.y);
+          const double tUse = fConfig.CorrectTransitTime ? tCorr : hit.Time;
+          const bool passTime = !(fConfig.ExtendTimeWindowNs > 0.0) || std::abs(tUse - expected) <= fConfig.ExtendTimeWindowNs;
           double predictedCoordinate = 0.0, residualVar = 0.0;
           ProjectToHit(predicted, hit, predictedCoordinate, residualVar);
           const double residual = hit.Coordinate - predictedCoordinate;
           const double chi2 = residual * residual / residualVar;
-          if (extendDebug && plane.first - lastHitZ < 300.0)
-            std::cout << "EXT   z=" << plane.first << (hit.MeasuresX ? " x-meas" : " y-meas") << " coord=" << hit.Coordinate
-                      << " pred=" << predictedCoordinate << " sigma=" << std::sqrt(residualVar) << " chi2=" << chi2 << "\n";
-          if (chi2 > fConfig.ExtendChi2Max) continue;
+          const bool passPosition = chi2 <= fConfig.ExtendChi2Max &&
+              (fConfig.ExtendMaxResidualMM <= 0.0 || std::abs(residual) <= fConfig.ExtendMaxResidualMM);
+          if (dump) {
+            ExtensionCandidate c;
+            c.Step = step; c.HitIndex = index; c.Z = hit.Z; c.Coordinate = hit.Coordinate;
+            c.TimeRaw = hit.Time; c.TimeCorr = tCorr; c.ExpectedTime = expected;
+            c.PredCoord = predictedCoordinate; c.PredVar = residualVar;
+            c.PredX = predicted.x; c.PredY = predicted.y; c.PredDXDZ = predicted.dxdz; c.PredDYDZ = predicted.dydz;
+            c.PredP = std::abs(predicted.qp) > 1e-12 ? 1.0 / std::abs(predicted.qp) : 0.0;
+            c.MeasuresX = hit.MeasuresX; c.PassTime = passTime; c.PassPosition = passPosition; c.AfterStop = stopped;
+            { double r_ = 0.0, v_ = 0.0; const StepState u_ = UpdateWithHit(predicted, hit, r_, v_); c.UpdDXDZ = u_.dxdz; c.UpdDYDZ = u_.dydz; }
+            result.ExtensionCandidates.push_back(c);
+          }
+          if (stopped || !passTime || !passPosition) continue;
           FitResult::OrphanHit taken;
           taken.HitIndex = index;
           taken.Z = hit.Z;
@@ -1243,7 +1327,7 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
           taken.ResidualVar = residualVar;
           passing.push_back({chi2, taken});
         }
-        if (passing.empty()) {
+        if (stopped || passing.empty()) {
           state = predicted;  // carry the prediction; the gap check above ends the walk
           continue;
         }
@@ -1252,6 +1336,12 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
                     return a.first < b.first;
                   });
         const FitHit &best = (*hits)[passing.front().second.HitIndex];
+        if (fConfig.JumpGapMM > 0.0 && plane.first - lastTakenZ > fConfig.JumpGapMM &&
+            std::abs(best.Time - lastTakenTime) > fConfig.JumpMaxDtNs) {
+          stopped = true;  // Config::JumpGapMM: a long step out of time with the last taken hit ends the extension
+          state = predicted;
+          continue;
+        }
         const double barPitch = best.SigmaMM * std::sqrt(12.0);
         bool ambiguous = false;
         for (const auto &candidate : passing)
@@ -1266,8 +1356,13 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
         // never has |slope| above ~0.65 (33 degrees), so an update that
         // leaves the state steeper than 1.5 is following something else --
         // stop the extension rather than take it.
-        if (!(std::abs(updated.dxdz) < 1.5 && std::abs(updated.dydz) < 1.5)) break;
+        if (!(std::abs(updated.dxdz) < 1.5 && std::abs(updated.dydz) < 1.5)) {
+          stopped = true;
+          state = predicted;
+          continue;
+        }
         state = updated;
+        passing.front().second.FromExtension = true;
         result.Orphans.push_back(passing.front().second);
         appliedHits.insert(passing.front().second.HitIndex);  // keeps orphan pickup from re-taking it
         extensionHits.insert(passing.front().second.HitIndex);
@@ -1276,7 +1371,11 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
         result.ExtensionEndY = state.y;
         result.ExtensionEndZ = state.z;
         lastTakenZ = plane.first;
+        lastTakenTime = best.Time;
         extensionEnd = state;
+        if (dump)
+          for (std::size_t k = firstRecord; k < result.ExtensionCandidates.size(); ++k)
+            if (result.ExtensionCandidates[k].HitIndex == passing.front().second.HitIndex) result.ExtensionCandidates[k].Taken = true;
       }
       if (result.NExtensionHits > 0) {
         haveExtensionEnd = true;
@@ -1325,13 +1424,18 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
     for (int index = 0; index < static_cast<int>(hits->size()); ++index) {
       const FitHit &hit = (*hits)[index];
       if (!hit.Usable || appliedHits.count(index) || hit.Z < zLow || hit.Z > zHigh || states.empty()) continue;
+      if (fConfig.RefuseClaimedHits && ((fClaimedX != nullptr && fClaimedX->count(index) > 0) ||
+                                        (fClaimedY != nullptr && fClaimedY->count(index) > 0))) continue;  // Config::RefuseClaimedHits
       const StepState *nearest = &states.front();
       for (const StepState &state : states)
         if (std::abs(state.z - hit.Z) < std::abs(nearest->z - hit.Z)) nearest = &state;
       if (fConfig.OrphanTimeWindowNs > 0.0) {
         const double pathMM = (hit.Z - seedZ) *
             std::sqrt(1.0 + nearest->dxdz * nearest->dxdz + nearest->dydz * nearest->dydz);
-        if (std::abs(hit.Time - (trackT0 + pathMM / kSpeedOfLightMMPerNs)) > fConfig.OrphanTimeWindowNs) continue;
+        const double dzn = hit.Z - nearest->z;
+        const double tHit = fConfig.CorrectTransitTime
+            ? hit.Time - TransitDelayAt(hit, nearest->x + nearest->dxdz * dzn, nearest->y + nearest->dydz * dzn) : hit.Time;
+        if (std::abs(tHit - (trackT0 + pathMM / kSpeedOfLightMMPerNs)) > fConfig.OrphanTimeWindowNs) continue;
       }
       double predictedCoordinate = 0.0, residualVar = 0.0;
       ProjectToHit(*nearest, hit, predictedCoordinate, residualVar);
@@ -1512,6 +1616,164 @@ FitResult Follower::RunImpl(const std::vector<TMS_SpacePoint> &allSpacePoints, c
       ok = runBackward(back, 0, &range, rangeOk, &atLast, backOut);
     }
     back = backOut;
+
+    // Upstream extension (Config::ExtendUpstream): continue the backward pass past the first measurement on
+    // single hits, gated as the downstream extension, and step the range walk along. measurements is sorted by
+    // decreasing z, so its last entry is the first measurement; back is the state there.
+    if (ok && hits != nullptr && fConfig.ExtendUpstream && !measurements.empty()) {
+      const double firstZ = measurements.back().first;
+      const auto claimed = [&](int index) {
+        return (fClaimedX != nullptr && fClaimedX->count(index) > 0) || (fClaimedY != nullptr && fClaimedY->count(index) > 0);
+      };
+      std::map<std::pair<long long, bool>, std::vector<int>> planes;
+      for (int index = 0; index < static_cast<int>(hits->size()); ++index) {
+        const FitHit &hit = (*hits)[index];
+        if (hit.Usable && !appliedHits.count(index) && !claimed(index) && hit.Z < firstZ - 1.0)
+          planes[{std::llround(hit.Z), hit.MeasuresX}].push_back(index);
+      }
+      std::vector<std::pair<double, std::vector<int>>> ordered;
+      for (auto &kv : planes) ordered.push_back({(*hits)[kv.second.front()].Z, kv.second});
+      std::stable_sort(ordered.begin(), ordered.end(),
+                       [](const std::pair<double, std::vector<int>> &a, const std::pair<double, std::vector<int>> &b) {
+                         return a.first > b.first;  // walking upstream
+                       });
+      const double trackT0 = t0Sum / t0Count;
+      const double seedZ = firstPoint.GetZ();
+      StepState state = back, upstreamStart = back;
+      double lastTakenZ = firstZ;
+      // With Config::DumpUpstreamCandidates every hit looked at is recorded, and after the walk stops (gap, slope
+      // guard, range walk) the prediction is carried on with no decisions up to DumpUpstreamReachMM before the
+      // first measurement. rangeDump: the range walk stepped plane by plane (synced to the real one at taken hits),
+      // so a replay can read the range momentum it would end with at any plane.
+      const bool dump = fConfig.DumpUpstreamCandidates;
+      bool stopped = false;
+      int step = -1;
+      StepState rangeDump = range;
+      bool rangeDumpOk = rangeOk;
+      const auto momentumOf = [](const StepState &s_) { return std::abs(s_.qp) > 1e-12 ? 1.0 / std::abs(s_.qp) : 0.0; };
+      if (dump) {
+        ExtensionCandidate c;
+        c.Step = -1; c.HitIndex = -1; c.Z = firstZ; c.Upstream = true; c.RangeP = rangeOk ? momentumOf(range) : 0.0;
+        c.PredX = back.x; c.PredY = back.y; c.PredDXDZ = back.dxdz; c.PredDYDZ = back.dydz; c.PredP = momentumOf(back);
+        result.ExtensionCandidates.push_back(c);
+      }
+      for (const auto &plane : ordered) {
+        ++step;
+        if (!stopped && lastTakenZ - plane.first > fConfig.UpstreamMaxGapMM) stopped = true;
+        if (stopped && (!dump || firstZ - plane.first > fConfig.DumpUpstreamReachMM)) break;
+        const StepState predicted = Predict(state, plane.first, fField, fConfig.MaxSubstepLengthMM, /*stopOnRangeOut=*/false,
+                                            /*varianceGuard=*/false);
+        if (predicted.Diverged) break;
+        double rangeP = 0.0;
+        if (dump && rangeDumpOk) {
+          gRangeTableEnergyLoss = fConfig.RangeTableRangeMomentum;
+          StepState stepped = Predict(rangeDump, plane.first, noField, fConfig.MaxSubstepLengthMM, false, /*varianceGuard=*/false);
+          gRangeTableEnergyLoss = fConfig.RangeTableEnergyLoss;
+          if (stepped.Diverged) rangeDumpOk = false;
+          else {
+            stepped.x = predicted.x; stepped.y = predicted.y; stepped.dxdz = predicted.dxdz; stepped.dydz = predicted.dydz;
+            rangeDump = stepped;
+            rangeP = momentumOf(rangeDump);
+          }
+        }
+        std::vector<std::pair<double, FitResult::OrphanHit>> passing;
+        const std::size_t firstRecord = result.ExtensionCandidates.size();
+        for (int index : plane.second) {
+          const FitHit &hit = (*hits)[index];
+          const double pathMM = (hit.Z - seedZ) *
+              std::sqrt(1.0 + predicted.dxdz * predicted.dxdz + predicted.dydz * predicted.dydz);
+          const double expected = trackT0 + pathMM / kSpeedOfLightMMPerNs;
+          const double tCorr = hit.Time - TransitDelayAt(hit, predicted.x, predicted.y);
+          const double tUse = fConfig.CorrectTransitTime ? tCorr : hit.Time;
+          const bool passTime = !(fConfig.UpstreamTimeWindowNs > 0.0) || std::abs(tUse - expected) <= fConfig.UpstreamTimeWindowNs;
+          double predictedCoordinate = 0.0, residualVar = 0.0;
+          ProjectToHit(predicted, hit, predictedCoordinate, residualVar);
+          const double residual = hit.Coordinate - predictedCoordinate;
+          const double chi2 = residual * residual / residualVar;
+          const bool passPosition = chi2 <= fConfig.UpstreamChi2Max &&
+              (fConfig.UpstreamMaxResidualMM <= 0.0 || std::abs(residual) <= fConfig.UpstreamMaxResidualMM);
+          if (dump) {
+            ExtensionCandidate c;
+            c.Step = step; c.HitIndex = index; c.Z = hit.Z; c.Coordinate = hit.Coordinate;
+            c.TimeRaw = hit.Time; c.TimeCorr = tCorr; c.ExpectedTime = expected;
+            c.PredCoord = predictedCoordinate; c.PredVar = residualVar;
+            c.PredX = predicted.x; c.PredY = predicted.y; c.PredDXDZ = predicted.dxdz; c.PredDYDZ = predicted.dydz;
+            c.PredP = momentumOf(predicted);
+            c.MeasuresX = hit.MeasuresX; c.PassTime = passTime; c.PassPosition = passPosition; c.AfterStop = stopped;
+            { double r_ = 0.0, v_ = 0.0; const StepState u_ = UpdateWithHit(predicted, hit, r_, v_); c.UpdDXDZ = u_.dxdz; c.UpdDYDZ = u_.dydz; }
+            c.Upstream = true; c.RangeP = rangeP;
+            result.ExtensionCandidates.push_back(c);
+          }
+          if (stopped || !passTime || !passPosition) continue;
+          FitResult::OrphanHit taken;
+          taken.HitIndex = index;
+          taken.Z = hit.Z;
+          taken.Residual = residual;
+          taken.ResidualVar = residualVar;
+          taken.FromUpstream = true;
+          passing.push_back({chi2, taken});
+        }
+        if (stopped || passing.empty()) {
+          state = predicted;
+          continue;
+        }
+        std::sort(passing.begin(), passing.end(),
+                  [](const std::pair<double, FitResult::OrphanHit> &a, const std::pair<double, FitResult::OrphanHit> &b) {
+                    return a.first < b.first;
+                  });
+        const FitHit &best = (*hits)[passing.front().second.HitIndex];
+        const double barPitch = best.SigmaMM * std::sqrt(12.0);
+        bool ambiguous = false;
+        for (const auto &candidate : passing)
+          if (std::abs((*hits)[candidate.second.HitIndex].Coordinate - best.Coordinate) > 1.5 * barPitch) ambiguous = true;
+        if (ambiguous) {
+          state = predicted;
+          continue;
+        }
+        double residual = 0.0, residualVar = 0.0;
+        const StepState updated = UpdateWithHit(predicted, best, residual, residualVar);
+        // Same guard as the downstream extension: a state steeper than 1.5 is following something else. Stop.
+        if (!(std::abs(updated.dxdz) < 1.5 && std::abs(updated.dydz) < 1.5)) {
+          stopped = true;
+          state = predicted;
+          continue;
+        }
+        if (rangeOk) {
+          // The range walk must follow, or the track would lose its range momentum: if it cannot, stop here and
+          // keep what the extension has taken so far.
+          gRangeTableEnergyLoss = fConfig.RangeTableRangeMomentum;
+          StepState stepped = Predict(range, plane.first, noField, fConfig.MaxSubstepLengthMM, false, /*varianceGuard=*/false);
+          gRangeTableEnergyLoss = fConfig.RangeTableEnergyLoss;
+          if (stepped.Diverged) {
+            stopped = true;
+            state = predicted;
+            continue;
+          }
+          stepped.x = updated.x;
+          stepped.y = updated.y;
+          stepped.dxdz = updated.dxdz;
+          stepped.dydz = updated.dydz;
+          stepped.cov = updated.cov;
+          range = stepped;
+          rangeDump = range;
+          rangeDumpOk = true;
+        }
+        state = updated;
+        upstreamStart = updated;
+        result.Orphans.push_back(passing.front().second);
+        appliedHits.insert(passing.front().second.HitIndex);
+        ++result.NUpstreamHits;
+        lastTakenZ = plane.first;
+        if (dump)
+          for (std::size_t k = firstRecord; k < result.ExtensionCandidates.size(); ++k)
+            if (result.ExtensionCandidates[k].HitIndex == passing.front().second.HitIndex) {
+              result.ExtensionCandidates[k].Taken = true;
+              result.ExtensionCandidates[k].RangeP = momentumOf(range);
+            }
+      }
+      if (result.NUpstreamHits > 0) back = upstreamStart;
+    }
+
     if (ok && rangeOk) result.RangeMomentumMeV = std::abs(range.qp) > 1e-12 ? 1.0 / std::abs(range.qp) : 0.0;
 
     if (ok && fConfig.RangeSeededBackwardPass) {
@@ -1697,6 +1959,27 @@ FitResult Follower::RunBestSeed(const std::vector<TMS_SpacePoint> &allSpacePoint
         if (node.HasHit) z = node.FilteredZ != 0.0 ? node.FilteredZ : node.Z;
       return z;
     };
+    // Hits the fit uses (applied hits, both hits of points updated as a
+    // whole, orphans), as slice hit indices: allSpacePoints may be a subset
+    // of the slice's points, but their hit indices index the slice's hits.
+    auto usedHits = [&allSpacePoints](const FitResult &fit) {
+      std::set<int> used;
+      for (const FollowedNode &node : fit.Nodes) {
+        if (!node.HasHit) continue;
+        if (!node.Hits.empty()) {
+          for (const FollowedNode::HitUpdate &update : node.Hits)
+            if (update.Applied) used.insert(update.HitIndex);
+        } else {
+          const TMS_SpacePoint &point = allSpacePoints[node.ChosenSpacePointIndex];
+          if (point.GetXHitIndex() >= 0) used.insert(point.GetXHitIndex());
+          if (point.GetYHitIndex() >= 0) used.insert(point.GetYHitIndex());
+        }
+      }
+      for (const FitResult::OrphanHit &orphan : fit.Orphans) used.insert(orphan.HitIndex);
+      return std::vector<int>(used.begin(), used.end());
+    };
+    const std::vector<int> hitsBeforeReseed = usedHits(best);
+    int passesKept = 0;
     for (int pass = 0; pass < fConfig.RangeReseedMaxPasses; ++pass) {
       if (!(best.RangeMomentumMeV > 0.0)) break;
       FitResult again = RunImpl(allSpacePoints, bestSeedPath, fConfig.RangeReseedFactor * best.RangeMomentumMeV,
@@ -1705,6 +1988,9 @@ FitResult Follower::RunBestSeed(const std::vector<TMS_SpacePoint> &allSpacePoint
       // Keep it only if it reaches further downstream and does not rank worse.
       if (!(lastHitZ(again) > lastHitZ(best) + 1.0) || IsBetterFit(best, again, fConfig.RankHypothesesByConvergence)) break;
       best = again;
+      ++passesKept;
+      best.NReseedPassesKept = passesKept;
+      best.HitsBeforeReseed = hitsBeforeReseed;
       if (allHypotheses) {
         allHypotheses->push_back(again);
         if (bestIndex) *bestIndex = allHypotheses->size() - 1;

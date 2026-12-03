@@ -123,6 +123,31 @@ class TMS_Manager {
     double Get_RECO_CLUSTER3D_OrphanUpstreamMarginMM() { return _RECO_CLUSTER3D_OrphanUpstreamMarginMM; };
     double Get_RECO_CLUSTER3D_OrphanUpstreamMarginMaxFirstZ() { return _RECO_CLUSTER3D_OrphanUpstreamMarginMaxFirstZ; };
     bool Get_RECO_CLUSTER3D_EnergyRangeFromMomentum() { return _RECO_CLUSTER3D_EnergyRangeFromMomentum; };
+    double Get_RECO_CLUSTER3D_ExtendTimeWindowNs() { return _RECO_CLUSTER3D_ExtendTimeWindowNs; };
+    double Get_RECO_CLUSTER3D_ExtendMaxDistanceMM() { return _RECO_CLUSTER3D_ExtendMaxDistanceMM; };
+    double Get_RECO_CLUSTER3D_ExtendChi2Max() { return _RECO_CLUSTER3D_ExtendChi2Max; };
+    bool Get_RECO_CLUSTER3D_CorrectTransitTime() { return _RECO_CLUSTER3D_CorrectTransitTime; };
+    double Get_RECO_CLUSTER3D_ExtendMaxResidualMM() { return _RECO_CLUSTER3D_ExtendMaxResidualMM; };
+    bool Get_RECO_CLUSTER3D_DumpExtensionCandidates() { return _RECO_CLUSTER3D_DumpExtensionCandidates; };
+    double Get_RECO_CLUSTER3D_DumpExtensionReachMM() { return _RECO_CLUSTER3D_DumpExtensionReachMM; };
+    bool Get_RECO_CLUSTER3D_ExtendUpstream() { return _RECO_CLUSTER3D_ExtendUpstream; };
+    double Get_RECO_CLUSTER3D_WalkTimeGateNSigma() { return _RECO_CLUSTER3D_WalkTimeGateNSigma; };
+    double Get_RECO_CLUSTER3D_WalkMaxGapMM() { return _RECO_CLUSTER3D_WalkMaxGapMM; };
+    bool Get_RECO_CLUSTER3D_WalkGapLimitOnAccept() { return _RECO_CLUSTER3D_WalkGapLimitOnAccept; };
+    double Get_RECO_CLUSTER3D_WalkHitSupportGapMM() { return _RECO_CLUSTER3D_WalkHitSupportGapMM; };
+    int Get_RECO_CLUSTER3D_WalkHitSupportMinPlanes() { return _RECO_CLUSTER3D_WalkHitSupportMinPlanes; };
+    double Get_RECO_CLUSTER3D_WalkHitSupportWindowMM() { return _RECO_CLUSTER3D_WalkHitSupportWindowMM; };
+    double Get_RECO_CLUSTER3D_JumpGapMM() { return _RECO_CLUSTER3D_JumpGapMM; };
+    double Get_RECO_CLUSTER3D_JumpMaxDtNs() { return _RECO_CLUSTER3D_JumpMaxDtNs; };
+    bool Get_RECO_CLUSTER3D_RefuseOtherTrackHits() { return _RECO_CLUSTER3D_RefuseOtherTrackHits; };
+    int Get_RECO_CLUSTER3D_ProtectClusterMinPoints() { return _RECO_CLUSTER3D_ProtectClusterMinPoints; };
+    bool Get_RECO_CLUSTER3D_RefuseSecondPass() { return _RECO_CLUSTER3D_RefuseSecondPass; };
+    bool Get_RECO_CLUSTER3D_DumpUpstreamCandidates() { return _RECO_CLUSTER3D_DumpUpstreamCandidates; };
+    double Get_RECO_CLUSTER3D_DumpUpstreamReachMM() { return _RECO_CLUSTER3D_DumpUpstreamReachMM; };
+    double Get_RECO_CLUSTER3D_UpstreamChi2Max() { return _RECO_CLUSTER3D_UpstreamChi2Max; };
+    double Get_RECO_CLUSTER3D_UpstreamMaxResidualMM() { return _RECO_CLUSTER3D_UpstreamMaxResidualMM; };
+    double Get_RECO_CLUSTER3D_UpstreamTimeWindowNs() { return _RECO_CLUSTER3D_UpstreamTimeWindowNs; };
+    double Get_RECO_CLUSTER3D_UpstreamMaxGapMM() { return _RECO_CLUSTER3D_UpstreamMaxGapMM; };
 
     double Get_RECO_CALIBRATION_EnergyCalibration() { return _RECO_CALIBRATION_EnergyCalibration; };
     
@@ -296,6 +321,31 @@ class TMS_Manager {
     double _RECO_CLUSTER3D_OrphanUpstreamMarginMM;
     double _RECO_CLUSTER3D_OrphanUpstreamMarginMaxFirstZ;
     bool _RECO_CLUSTER3D_EnergyRangeFromMomentum;
+    double _RECO_CLUSTER3D_ExtendTimeWindowNs;
+    double _RECO_CLUSTER3D_ExtendMaxDistanceMM;
+    double _RECO_CLUSTER3D_ExtendChi2Max;
+    bool _RECO_CLUSTER3D_CorrectTransitTime;
+    double _RECO_CLUSTER3D_ExtendMaxResidualMM;
+    bool _RECO_CLUSTER3D_DumpExtensionCandidates;
+    double _RECO_CLUSTER3D_DumpExtensionReachMM;
+    bool _RECO_CLUSTER3D_ExtendUpstream;
+    double _RECO_CLUSTER3D_WalkTimeGateNSigma;
+    double _RECO_CLUSTER3D_WalkMaxGapMM;
+    bool _RECO_CLUSTER3D_WalkGapLimitOnAccept;
+    double _RECO_CLUSTER3D_WalkHitSupportGapMM;
+    int _RECO_CLUSTER3D_WalkHitSupportMinPlanes;
+    double _RECO_CLUSTER3D_WalkHitSupportWindowMM;
+    double _RECO_CLUSTER3D_JumpGapMM;
+    double _RECO_CLUSTER3D_JumpMaxDtNs;
+    bool _RECO_CLUSTER3D_RefuseOtherTrackHits;
+    int _RECO_CLUSTER3D_ProtectClusterMinPoints;
+    bool _RECO_CLUSTER3D_RefuseSecondPass;
+    bool _RECO_CLUSTER3D_DumpUpstreamCandidates;
+    double _RECO_CLUSTER3D_DumpUpstreamReachMM;
+    double _RECO_CLUSTER3D_UpstreamChi2Max;
+    double _RECO_CLUSTER3D_UpstreamMaxResidualMM;
+    double _RECO_CLUSTER3D_UpstreamTimeWindowNs;
+    double _RECO_CLUSTER3D_UpstreamMaxGapMM;
 
     double _RECO_CALIBRATION_EnergyCalibration;
     

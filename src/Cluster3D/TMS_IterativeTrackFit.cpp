@@ -98,7 +98,10 @@ bool FitObject(const std::vector<TMS_SpacePoint> &slicePoints, const std::vector
     if (sliceToPool[idx] >= 0) object.push_back(static_cast<std::size_t>(sliceToPool[idx]));
   if (object.size() < 2) return false;
 
+  // The upstream extension (TMS_KalmanFollower::Config::ExtendUpstream) must not take hits other tracks hold.
+  follower.SetClaimedHits(&claimed.X, &claimed.Y);
   fitOut = follower.RunBestSeed(pool, object);
+  follower.SetClaimedHits(nullptr, nullptr);
   // Remap every index the fit reports back to the slice's own indexing.
   for (TMS_KalmanFollower::FollowedNode &node : fitOut.Nodes) {
     if (node.HasHit) node.ChosenSpacePointIndex = poolToSlice[node.ChosenSpacePointIndex];

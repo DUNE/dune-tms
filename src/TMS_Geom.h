@@ -628,6 +628,20 @@ class TMS_Geom {
       return TotalPathLength;
     };
     
+    // As GetTrackLength (g/cm2 between two points), but skipping any material whose name contains "Air"/"air".
+    double GetArealDensityNoAir(const TVector3 &point1_temp, const TVector3 &point2_temp) {
+      TVector3 point1 = Unscale(point1_temp);
+      TVector3 point2 = Unscale(point2_temp);
+      if (!IsInsideReasonableSize(point1) || !IsInsideReasonableSize(point2)) return 0;
+      double total = 0;
+      for (auto material : GetMaterials(point1, point2)) {
+        const std::string name = material.first->GetName();
+        if (name.find("Air") != std::string::npos || name.find("air") != std::string::npos) continue;
+        total += material.first->GetDensity() / (CLHEP::g / CLHEP::cm3) * material.second / 10.;
+      }
+      return Scale(total);
+    };
+
     // Walks through all the pairs of nodes and returns the total track length
     double GetTrackLength(std::vector<TVector3> nodes, bool ignore_y = false) {
       double out = 0;

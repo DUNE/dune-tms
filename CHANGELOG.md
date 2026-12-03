@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to a modified version of [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Geometry releases will be tagged as `Descriptive_tag_v_X.Y.Z`.
 
+## [Unreleased]
+
+### Added
+
+- Cluster3D: upstream extension before a track's first measurement (`ExtendUpstream`, `UpstreamChi2Max`, `UpstreamMaxResidualMM`, `UpstreamTimeWindowNs`, `UpstreamMaxGapMM`), a residual cut and light-transit time correction for the downstream extension (`ExtendMaxResidualMM`, `CorrectTransitTime`), a jump time gate (`JumpGapMM`, `JumpMaxDtNs`), and refusal of hits held by other tracks with an optional second stage-1 pass (`RefuseOtherTrackHits`, `ProtectClusterMinPoints`, `RefuseSecondPass`); all on in the shipped config, all off in a config without the keys. On 100 MiniProdN5p3 spills against main of 2026-10-11 (same muons, stopping muons entering the TMS front): momentum width (central 68%) 4.41% -> 4.10%, |r| > 0.2 4.93% -> 2.56%, muons passing the first-two-planes / 10 cm edge analysis cut 83.9% -> 87.7%. Stage-1 fit time roughly doubles with the second pass.
+- `CurvatureMomentum` and `RangeMomentum` per Cluster3D track in `Reco_Tree_C3D`.
+- Per-hit provenance for Cluster3D tracks (`TrackHitStage`, `TrackHitOrigin`, `TrackHitResidual`, `TrackHitResidualVar`, `NReseedPasses`, `NStitches`) and each track hit's leading true contributor (`RecoTrackHit*` in `Truth_Info`), to trace which stage adds hits past a muon's end. Diagnostic only.
+- True momentum at the TMS envelope entry, interpolated (`RecoTrackPrimaryParticleTrueMomentumTMSFace`, position, `TMSFaceGapMM`) and steel-corrected from the first stored point inside (`RecoTrackPrimaryParticleTrueMomentumTMSFaceSteel`, `TMSFaceArealDensity`), in `Truth_Info`.
+- Optional diagnostic tree of every extension candidate (`C3D_ExtensionCandidates`, `DumpExtensionCandidates`, off by default).
+
+### Fixed
+
+- Capped the per-track hit loop in `TMS_TreeWriter::FillSlice` at the output array size (`__TMS_MAX_LINE_HITS__`); a track with more than 200 hits wrote past the arrays.
+
 ## [1.3.0] - 2026-10-25
 
 ### Added

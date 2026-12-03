@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <unordered_set>
 #include <vector>
 
 #include "TMatrixD.h"
@@ -44,6 +45,41 @@ struct FitHit {
   bool Usable = true;
   // Hit time (ns), as the space points' times; only orphan-hit pickup uses it.
   double Time = 0.0;
+  // Bar geometry for the light-transit correction (Config::CorrectTransitTime), as
+  // TMS_SpacePointTiming::TransitDelayNs: readout centre and length along the bar (mm), whether it is an
+  // X-bar (read out at the outer end of its half) or not (read out at the top), and ns per mm of fibre path
+  // relative to the bar middle (WSFLengthMultiplier / (c / 1.5)). TransitNsPerMM = 0: no correction possible.
+  double BarCenter = 0.0, BarLength = 0.0;
+  bool IsXBar = false;
+  double TransitNsPerMM = 0.0;
+};
+// Light-transit delay (ns) of a hit relative to its bar middle, for a crossing at (x, y);
+// the hit time minus this is the time the particle crossed the bar.
+inline double TransitDelayAt(const FitHit &hit, double x, double y) {
+  if (hit.TransitNsPerMM <= 0.0 || hit.BarLength <= 0.0) return 0.0;
+  const double along = hit.IsXBar ? x : y;   // an X-bar runs along x (measures y); a Y-bar runs along y
+  double dist;
+  // The readout side is the bar's own half (sign of its centre), not the side the crossing estimate falls on:
+  // near x = 0 an estimate on the wrong side would otherwise measure from the far end (tens of ns off).
+  if (hit.IsXBar) dist = hit.BarCenter < 0 ? along - (hit.BarCenter - 0.5 * hit.BarLength) : (hit.BarCenter + 0.5 * hit.BarLength) - along;
+  else dist = (hit.BarCenter + 0.5 * hit.BarLength) - along;
+  return (dist - 0.5 * hit.BarLength) * hit.TransitNsPerMM;
+}
+// One hit the single-hit extension considered (Config::DumpExtensionCandidates), for studying its gates offline.
+struct ExtensionCandidate {
+  int Step = 0;            // index of the plane in the extension's z-ordered walk (0 = first plane past the last hit)
+  int HitIndex = -1;
+  float Z = 0, Coordinate = 0, TimeRaw = 0, TimeCorr = 0, ExpectedTime = 0;
+  float PredCoord = 0, PredVar = 0;                  // predicted coordinate and residual variance (incl. hit variance)
+  float PredX = 0, PredY = 0, PredDXDZ = 0, PredDYDZ = 0, PredP = 0;
+  float UpdDXDZ = 0, UpdDYDZ = 0;                    // slopes after a 1D update with this hit (the slope guard's input)
+  bool MeasuresX = false, PassTime = false, PassPosition = false, Taken = false;
+  bool AfterStop = false;  // recorded after the real extension had stopped (prediction carried on, no decisions)
+  // Upstream extension candidates (Config::DumpUpstreamCandidates): Upstream = true; RangeP = range-walk momentum
+  // stepped to this plane (MeV/c). One record per track with Step = -1, HitIndex = -1 holds the range momentum at
+  // the first measurement (no upstream hits) and its z.
+  bool Upstream = false;
+  float RangeP = 0;
 };
 
 struct Config {
@@ -87,6 +123,37 @@ struct Config {
   // muon's last layer) 2.6% -> 1.6% of fits (ND-LAr fiducial 1.1 -> 0.7%),
   // hit completeness and purity unchanged.
   double MaxGapMM = 1000.0;
+  // If true, MaxGapMM also limits the gap to an ACCEPTED point: a layer more
+  // than MaxGapMM past the last accepted point ends the walk before it is
+  // gated (FitResult::Stop = GapLimitExceeded, Converged = false, as for the
+  // gap stop above). Without it, MaxGapMM only acts on layers the walk visits
+  // and rejects; a layer with no unclaimed space point is never visited, so
+  // after a run of empty planes the next point is accepted at any distance up
+  // to MaxDistanceBeyondSeedMM. 2026-10-28, 10 spills: 106 of 9005 Cluster3D
+  // tracks have consecutive walk planes > 1000 mm apart (max 3004 mm), most of
+  // them jumping onto a few hits of another interaction past the muon's stop.
+  // Off by default (unchanged behaviour).
+  bool GapLimitOnAccept = false;
+  // Hit support for long gaps (Hits model only). If HitSupportGapMM > 0, a candidate the walk would accept more than
+  // HitSupportGapMM past the last accepted point is taken only if at least HitSupportMinPlanes planes strictly between
+  // the two hold a usable hit, not claimed by another track, within HitSupportWindowMM of the straight line from the
+  // last accepted node's fitted position to the candidate (in the coordinate the hit measures); otherwise the walk
+  // ends before it (Stop = GapLimitExceeded, Converged = false). A muon crossing a long run of planes without space
+  // points still leaves single-view hits there; a jump onto another particle past the muon's stop usually does not.
+  // 2026-10-29, 10 spills, gaps 600-1000 mm: support <= 1 plane (108 mm) for 6% of the muon's own gaps vs 41% of
+  // jumps onto other particles; > 1000 mm: 7% vs 63%. 0 = off (unchanged behaviour).
+  double HitSupportGapMM = 0.0;
+  int HitSupportMinPlanes = 2;
+  double HitSupportWindowMM = 108.0;
+  // Time check on long steps (Hits model only). If JumpGapMM > 0, a point the walk would accept, or a hit the
+  // downstream extension would take, more than JumpGapMM (z) past the last accepted point / taken hit is taken only if
+  // its raw time is within JumpMaxDtNs of that last point's raw time; otherwise the walk / extension ends there
+  // (walk: Stop = GapLimitExceeded, Converged = false). 0 = off (unchanged behaviour).
+  double JumpGapMM = 0.0;
+  double JumpMaxDtNs = 10.0;
+  // If true, the downstream single-hit extension and the orphan pickup skip hits claimed by other tracks (as the
+  // upstream extension already does; the caller sets them with SetClaimedHits). Off = unchanged behaviour.
+  bool RefuseClaimedHits = false;
 
   // How far (mm of z) past the seed path's OWN last point the follower will
   // keep walking. A generous margin (this lets the follower genuinely
@@ -467,9 +534,42 @@ struct Config {
   // -> 22, more than 15 cm late 18 -> 21, range-momentum 68% half-width 5.4 ->
   // 5.2%, junk -18, duplicates -9. 50: no further gain, more late ends.
   bool ExtendOnHits = true;
+  // Correct hit times for light transit along the bar using the 3D position (space point (x, y) in the walk; the
+  // predicted state in the extension and orphan pickup). Off: raw hit times, as before 2026-10-15.
+  bool CorrectTransitTime = false;
+  // If > 0, the extension also requires |measured - predicted| <= this (mm), in addition to the chi2 gate.
+  double ExtendMaxResidualMM = 0.0;
+  // Record every hit the extension considers in FitResult::ExtensionCandidates, and keep recording (no decisions)
+  // up to DumpExtensionReachMM past the walk's last hit after the extension stops. Diagnostic only.
+  bool DumpExtensionCandidates = false;
+  double DumpExtensionReachMM = 1500.0;
   double ExtendChi2Max = 25.0;
   double ExtendTimeWindowNs = 20.0;
   double ExtendMaxGapMM = 400.0;
+  // If > 0, the extension takes no hit more than this far (mm of z) past the
+  // walk's last applied hit, however small the gaps between taken hits.
+  // 0 = off (as before 2026-10-14). Test value 390 mm = 3x the median distance
+  // of the muon's own extension hits (P1 overshoot study).
+  double ExtendMaxDistanceMM = 0.0;
+
+  // Extension upstream of the track's first measurement on single hits (Hits model only). The forward walk starts
+  // at the seed object's first layer and nothing else ever adds hits before it, so a muon whose first stretch ended
+  // up outside the seed object (steeper than the clustering allows, inside a hadron blob, or next to another
+  // track) starts late. After the backward pass, from its state at the first measurement, step upstream plane by
+  // plane through usable hits no track has claimed, with the extension's gates (chi2, |residual|, time, one
+  // separated passing hit per plane, slope guard), until UpstreamMaxGapMM of z passes with nothing taken. The
+  // range walk continues over the taken hits, so the range momentum and the track start include them.
+  // Off by default.
+  bool ExtendUpstream = false;
+  double UpstreamChi2Max = 25.0;
+  double UpstreamMaxResidualMM = 0.0;  // if > 0, also require |measured - predicted| <= this (mm)
+  double UpstreamTimeWindowNs = 20.0;
+  double UpstreamMaxGapMM = 400.0;
+  // Record every hit the upstream extension considers in FitResult::ExtensionCandidates (Upstream = true), and
+  // keep recording (no decisions) up to DumpUpstreamReachMM before the first measurement after it stops.
+  // Diagnostic only.
+  bool DumpUpstreamCandidates = false;
+  double DumpUpstreamReachMM = 1500.0;
 
   // Orphan-hit pickup (Hits model only): after the forward walk, add hits the
   // track crosses that are in no chosen space point -- ~10% of a muon's
@@ -604,6 +704,12 @@ struct FitResult {
     double Z = 0.0;
     double Residual = 0.0;
     double ResidualVar = 0.0;
+    // True if the single-hit extension past the walk's end took it
+    // (Config::ExtendOnHits), false if orphan pickup did. Diagnostic only:
+    // lets the output say which of the two stages put the hit on the track.
+    bool FromExtension = false;
+    // True if the upstream extension took it (Config::ExtendUpstream). Diagnostic only.
+    bool FromUpstream = false;
   };
   std::vector<OrphanHit> Orphans;
 
@@ -620,12 +726,22 @@ struct FitResult {
   // Extension on single hits (Config::ExtendOnHits): hits taken, and the
   // filtered position at the last of them (0 if none).
   int NExtensionHits = 0;
+  std::vector<ExtensionCandidate> ExtensionCandidates;  // Config::DumpExtensionCandidates
   double ExtensionEndX = 0.0, ExtensionEndY = 0.0, ExtensionEndZ = 0.0;
+  // Upstream extension (Config::ExtendUpstream): hits taken before the first measurement.
+  int NUpstreamHits = 0;
   double TotalChi2 = 0.0;
   int NDoF = 0;
   int NGapsFilled = 0;             // layers skipped for lack of a good candidate
   int NAmbiguousLayersResolved = 0;  // layers where >1 candidate existed
   int HeadSkip = 0;  // RunBestSeed(): leading object layers this hypothesis's seed skipped
+  // RunBestSeed() range re-seed (Config::RangeReseedFactor), diagnostic only:
+  // how many re-seed passes replaced the fit, and the hit indices (sorted,
+  // into the slice's hit list) the best hypothesis used before the first of
+  // them. Hits in the final fit but not in HitsBeforeReseed were added by
+  // the re-seed. Empty when no pass was kept.
+  int NReseedPassesKept = 0;
+  std::vector<int> HitsBeforeReseed;
   // Running track time origin, mean of (t - s/c) over accepted points (ns).
   // Always computed, whether or not time is used in selection.
   double TrackT0Ns = 0.0;
@@ -687,6 +803,13 @@ class Follower {
     // call that uses it. nullptr = no hits (the fit uses space points).
     void SetHits(const std::vector<FitHit> *hits) { fHits = hits; }
 
+    // Hit indices already claimed by accepted tracks (x- and y-measuring), which the upstream extension must not
+    // take. Not owned; nullptr = none. Set per fit by the caller (TMS_IterativeTrackFit::FitObject).
+    void SetClaimedHits(const std::unordered_set<int> *x, const std::unordered_set<int> *y) const {
+      fClaimedX = x;
+      fClaimedY = y;
+    }
+
   private:
     // Run() with an optional seed-momentum override (> 0) and q/p prior
     // (relative sigma, > 0), for the range re-seed.
@@ -697,6 +820,8 @@ class Follower {
     const IFieldModel &fField;
     XYTimeDifferenceFn fXYTimeDifference;
     const std::vector<FitHit> *fHits = nullptr;
+    mutable const std::unordered_set<int> *fClaimedX = nullptr;
+    mutable const std::unordered_set<int> *fClaimedY = nullptr;
 };
 
 }  // namespace TMS_KalmanFollower
